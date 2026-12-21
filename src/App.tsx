@@ -1281,16 +1281,17 @@ export default function App() {
             ) : (
               <>
                 <div className="row">
-                  <button onClick={goBack} title="Назад к предыдущему экрану">
-                    <I.ArrowLeft /> Назад
-                  </button>
-                  {(panel === 13 ||
-                    panel === 18 ||
-                    panel === 21 ||
-                    panel === 22 ||
-                    panel === 23) && (
+                  {panel === 13 ||
+                  panel === 18 ||
+                  panel === 21 ||
+                  panel === 22 ||
+                  panel === 23 ? (
                     <button onClick={() => open(14)} title="К категориям настроек">
                       <I.ArrowLeft /> К категориям
+                    </button>
+                  ) : (
+                    <button onClick={goBack} title="Назад к предыдущему экрану">
+                      <I.ArrowLeft /> Назад
                     </button>
                   )}
                   <h2>{names[panel]}</h2>
