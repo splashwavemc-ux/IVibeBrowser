@@ -431,6 +431,16 @@ export default function App() {
     clearTimeout(stripeTimer.current);
     setStripeOn(false);
   }, [p.active]);
+  // Уход со стартовой страницы на сайт: фоновое видео/iframe полностью
+  // вычищаем из DOM (src="" + remove()), а не ставим на паузу — иначе
+  // плеер продолжает держать сотни мегабайт буферов в ОЗУ.
+  useEffect(() => {
+    if (!url) return;
+    document.querySelectorAll("video.bg, iframe.bg").forEach((el) => {
+      el.removeAttribute("src");
+      el.remove();
+    });
+  }, [url]);
   const info = (s: string) => {
     notify(s);
     clearTimeout(timer.current);
@@ -1337,17 +1347,28 @@ export default function App() {
         >
           <article className={panel === 20 ? "side-menu" : undefined}>
             {panel === 20 ? (
-              icons.map((Icon, i) =>
-                // «Персонализация» (13) убрана из главного меню: раздел
-                // доступен только из Настроек. Индексы не сдвигаем —
-                // icons/names выровнены по номерам панелей.
-                i === 13 ? null : (
-                  <button key={i} onClick={() => action(i)}>
-                    <Icon />
-                    {names[i]}
-                  </button>
-                ),
-              )
+              <>
+                {icons.map((Icon, i) =>
+                  // «Персонализация» (13) убрана из главного меню: раздел
+                  // доступен только из Настроек. Индексы не сдвигаем —
+                  // icons/names выровнены по номерам панелей.
+                  i === 13 ? null : (
+                    <button key={i} onClick={() => action(i)}>
+                      <Icon />
+                      {names[i]}
+                    </button>
+                  ),
+                )}
+                <button
+                  onClick={() =>
+                    native
+                      ? send("trim_memory")
+                      : info("Очистка памяти доступна в настольном приложении")
+                  }
+                >
+                  <I.Trash2 /> Очистить память
+                </button>
+              </>
             ) : (
               <>
                 <div className="row">

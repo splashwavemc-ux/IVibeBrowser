@@ -746,7 +746,12 @@ impl Browser {
         let engine = state["engine"].as_str().unwrap_or("Google").to_owned();
         let cookies_mode = state["cookies"].as_str().unwrap_or("allow").to_owned();
 
-        let ui = ui::create(&window, proxy.clone(), private, &profile, &state)?;
+        // Легаси-картинки (data URL в сохранённом состоянии) переносим
+        // на диск: в ОЗУ Rust и в инжекте window.initial остаются только
+        // короткие ссылки splashwave-media://.
+        if !private {
+            ui::migrate_data_urls(&profile, &mut state);
+        }
         let path = if private {
             None
         } else {
@@ -760,7 +765,10 @@ impl Browser {
         if let Some(dir) = &path {
             std::fs::create_dir_all(dir)?;
         }
-        let ctx = WebContext::new(path);
+        // Один общий WebContext на окно: UI-webview и все вкладки делят
+        // один браузерный, GPU и сетевой процессы движка вместо отдельных.
+        let mut ctx = WebContext::new(path);
+        let ui = ui::create(&window, proxy.clone(), private, &profile, &state, &mut ctx)?;
         let mut b = Self {
             pages: HashMap::new(),
             ui,
@@ -953,7 +961,111 @@ impl Browser {
             "window.eventSplashWaveMC?.(\"view_mode\",{payload})"
         ));
     }
+    /// Сброс рабочих наборов памяти в Windows: EmptyWorkingSet для
+    /// текущего процесса и всех дочерних msedgewebview2 (браузерный
+    /// процесс движка, GPU, сеть, рендереры вкладок) — Windows сразу
+    /// выгружает неиспользуемые страницы из ОЗУ. Не-Windows — заглушка.
+    #[cfg(target_os = "windows")]
+    fn trim_working_set_impl() {
+        use std::ffi::c_void;
+        #[repr(C)]
+        struct ProcessEntryW {
+            dw_size: u32,
+            cnt_usage: u32,
+            th32_process_id: u32,
+            th32_default_heap_id: usize,
+            th32_module_id: u32,
+            cnt_threads: u32,
+            th32_parent_process_id: u32,
+            pc_pri_class_base: i32,
+            dw_flags: u32,
+            sz_exe_file: [u16; 260],
+        }
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+            fn GetCurrentProcessId() -> u32;
+            fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+            fn Process32FirstW(snap: *mut c_void, entry: *mut ProcessEntryW) -> i32;
+            fn Process32NextW(snap: *mut c_void, entry: *mut ProcessEntryW) -> i32;
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+            fn EmptyWorkingSet(process: *mut c_void) -> i32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+        const SNAPPROCESS: u32 = 0x0000_0002;
+        const INVALID_HANDLE_VALUE: *mut c_void = -1_isize as *mut c_void;
+        unsafe {
+            let _ = EmptyWorkingSet(GetCurrentProcess());
+            let snap = CreateToolhelp32Snapshot(SNAPPROCESS, 0);
+            if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+                return;
+            }
+            let mut procs: Vec<(u32, u32, String)> = Vec::new();
+            let mut entry = ProcessEntryW {
+                dw_size: std::mem::size_of::<ProcessEntryW>() as u32,
+                cnt_usage: 0,
+                th32_process_id: 0,
+                th32_default_heap_id: 0,
+                th32_module_id: 0,
+                cnt_threads: 0,
+                th32_parent_process_id: 0,
+                pc_pri_class_base: 0,
+                dw_flags: 0,
+                sz_exe_file: [0; 260],
+            };
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    let name = String::from_utf16_lossy(&entry.sz_exe_file)
+                        .trim_end_matches('\0')
+                        .to_lowercase();
+                    procs.push((
+                        entry.th32_process_id,
+                        entry.th32_parent_process_id,
+                        name,
+                    ));
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+            // Потомки нашего процесса: процесс браузера WebView2 и его дети
+            // (GPU, сеть, рендереры UI и вкладок).
+            let me = GetCurrentProcessId();
+            let mut frontier = vec![me];
+            let mut seen = vec![me];
+            let mut targets: Vec<u32> = Vec::new();
+            loop {
+                let mut next: Vec<u32> = Vec::new();
+                for (pid, ppid, name) in &procs {
+                    if frontier.contains(ppid) && !seen.contains(pid) {
+                        seen.push(*pid);
+                        next.push(*pid);
+                        if name == "msedgewebview2.exe" {
+                            targets.push(*pid);
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+            for pid in targets {
+                let h = OpenProcess(0x0100 | 0x0400, 0, pid);
+                if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                    let _ = EmptyWorkingSet(h);
+                    let _ = CloseHandle(h);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    fn trim_working_set_impl() {}
+    fn trim_working_set() {
+        Self::trim_working_set_impl()
+    }
     pub fn discard(&mut self) {
+        let before = self.pages.len();
         self.pages
             .retain(|k, v| k == &self.current || v.last.elapsed() < self.timeout);
         // Жёсткий потолок живых webview: даже если таймер не истёк,
@@ -977,6 +1089,10 @@ impl Browser {
                 .map(|(k, _)| k)
                 .collect();
             self.pages.retain(|k, _| k == &current || keep.contains(k));
+        }
+        if self.pages.len() < before {
+            // Что-то выгрузили — отдаём освободившиеся страницы ОС.
+            Self::trim_working_set();
         }
     }
     pub fn receive(&mut self, k: &str, d: Value) {
@@ -1159,7 +1275,13 @@ impl Browser {
                 p.last = Instant::now();
             }
         }
+        let pages_before = self.pages.len();
         self.pages.retain(|k, _| s.ids.contains(k));
+        if self.pages.len() < pages_before {
+            // Вкладку закрыли (её webview уничтожен) — сбрасываем
+            // рабочие наборы процессов движка.
+            Self::trim_working_set();
+        }
         let url = normalize_url(&s.url, &s.engine);
         self.current = s.id.clone();
         // Настоящая навигация (новый URL или страницы ещё нет — переход
@@ -1172,6 +1294,12 @@ impl Browser {
                 .get(&self.current)
                 .map(|p| &p.url != &url)
                 .unwrap_or(true);
+        if switched && navigates {
+            // Уход со стартовой страницы (в т.ч. с видеофоном) на сайт
+            // или возврат на выгруженную вкладку: сбрасываем рабочие
+            // наборы — страницы движка уходят из ОЗУ в файл подкачки.
+            Self::trim_working_set();
+        }
         // Режим экрана взаимоисключающий: смена вкладки или навигация по
         // URL -> WebTab; иначе ровно из panel фронта (20 -> SideMenu,
         // номер раздела -> InternalPage, -1 -> WebTab). Подпанели внутри
@@ -1598,18 +1726,44 @@ impl Browser {
                     };
                     // Аватарку сразу уменьшаем до 256×256 — так она занимает
                     // в разы меньше места в локальной БД и памяти.
-                    let payload = if k == "avatar" {
+                    let (payload_bytes, ext): (Vec<u8>, String) = if k == "avatar" {
                         let img = image::load_from_memory(&bytes)?.thumbnail(256, 256);
                         let mut buf = Vec::new();
                         img.write_to(
                             &mut std::io::Cursor::new(&mut buf),
                             image::ImageFormat::Png,
                         )?;
-                        format!("data:image/png;base64,{}", STANDARD.encode(buf))
+                        (buf, "png".to_owned())
+                    } else if k == "sound" {
+                        (
+                            bytes,
+                            path.extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("mp3")
+                                .to_lowercase(),
+                        )
                     } else {
-                        format!("data:{mime};base64,{}", STANDARD.encode(bytes))
+                        let ext = match mime {
+                            "image/jpeg" => "jpg",
+                            "image/webp" => "webp",
+                            "image/x-icon" => "ico",
+                            _ => "png",
+                        }
+                        .to_owned();
+                        (bytes, ext)
                     };
-                    self.receive(k, json!(payload))
+                    // Файл — на диск в медиа-папку профиля; в состояние,
+                    // Rust и фронт уходит только короткая ссылка
+                    // splashwave-media:// (сервится кастомным протоколом
+                    // из ui.rs напрямую с диска, без base64 в ОЗУ).
+                    let dir = ui::media_dir(&self.profile);
+                    std::fs::create_dir_all(&dir)?;
+                    let file = format!("{k}.{ext}");
+                    std::fs::write(dir.join(&file), &payload_bytes)?;
+                    self.receive(
+                        k,
+                        json!(format!("splashwave-media://localhost/{file}")),
+                    )
                 }
             }
             "vault" => {
@@ -1673,6 +1827,15 @@ impl Browser {
                     download::reveal_path(path);
                 }
             }
+            "trim_memory" => {
+                // Кнопка «Очистить память» (меню ☰): сразу выгружаем все
+                // фоновые вкладки (остаётся только текущая; остальные
+                // перезагрузятся при возврате на них) и сбрасываем
+                // рабочие наборы процессов движка в Windows.
+                let current = self.current.clone();
+                self.pages.retain(|k, _| k == &current);
+                Self::trim_working_set();
+            }
             "clear" => {
                 if let Some(p) = self.pages.values().next() {
                     p.view.clear_all_browsing_data()?;
@@ -1690,6 +1853,8 @@ impl Browser {
                         .build_as_child(&self.window)?;
                     temp.clear_all_browsing_data()?;
                 }
+                // Кэш движка сброшен — возвращаем страницы ОС.
+                Self::trim_working_set();
             }
             "reload" | "find" | "dev" | "print" => {
                 if cmd == "reload" {

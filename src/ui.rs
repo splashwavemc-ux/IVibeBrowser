@@ -2,21 +2,81 @@ use crate::{Msg, Proxy};
 use aes_gcm::aead::{OsRng, rand_core::RngCore};
 use anyhow::Result;
 use serde_json::{Value, json};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::borrow::Cow;
+use std::path::PathBuf;
 use tao::window::Window;
-use wry::{WebView, WebViewBuilder, http::Response};
-/// Экономные аргументы WebView2 (общие для UI и вкладок): лимит
-/// дискового кэша 32 МБ, без синхронизации, фоновых расширений,
-/// дефолтных приложений и невостребованных подсистем движка —
-/// меньше ОЗУ у браузерных процессов. Применяются при создании
-/// environment WebView2 (первым webview с этим контекстом).
-pub const SLIM_WEBVIEW_ARGS: &str = "--disk-cache-size=33554432 --disable-sync --disable-component-extensions-with-background-pages --disable-default-apps --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication";
+use wry::{WebContext, WebView, WebViewBuilder, http::Response};
+/// Папка медиа профиля на диске (аватар, логотип, фон, стикер, звук):
+/// файлы лежат здесь и отдаются кастомным протоколом splashwave-media,
+/// а НЕ base64-строками в состоянии/HTML (мегабайты в ОЗУ Rust и UI).
+pub fn media_dir(profile: &str) -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_default()
+        .join("SplashWaveMC")
+        .join("media")
+        .join(format!(
+            "p-{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(profile)
+        ))
+}
+/// Миграция легаси-состояния: картинки/звук, сохранённые раньше как
+/// data URL, записываются на диск в media_dir, а в состоянии остаются
+/// только короткие ссылки splashwave-media://localhost/<файл>.
+pub fn migrate_data_urls(profile: &str, state: &mut Value) {
+    let Some(obj) = state.as_object_mut() else {
+        return;
+    };
+    for key in ["logo", "png", "bgimg", "avatar", "sound"] {
+        let Some(s) = obj.get(key).and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(rest) = s.strip_prefix("data:") else {
+            continue;
+        };
+        let Some((header, payload)) = rest.split_once(',') else {
+            continue;
+        };
+        let mime = header.split(';').next().unwrap_or("");
+        let ext = match mime {
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            "image/svg+xml" => "svg",
+            "image/x-icon" => "ico",
+            "audio/mpeg" => "mp3",
+            "audio/wav" | "audio/x-wav" => "wav",
+            "audio/ogg" => "ogg",
+            _ => "png",
+        };
+        let Ok(bytes) = STANDARD.decode(payload) else {
+            continue;
+        };
+        let dir = media_dir(profile);
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let file = format!("{key}.{ext}");
+            if std::fs::write(dir.join(&file), &bytes).is_ok() {
+                obj.insert(
+                    key.into(),
+                    json!(format!("splashwave-media://localhost/{file}")),
+                );
+            }
+        }
+    }
+}
+/// Жёсткие экономные аргументы Chromium/WebView2 (общие для UI и
+/// вкладок, применяются при создании environment): один рендерер на
+/// сайт и лимит в 2 рендер-процесса, кэши диска ограничены, без
+/// фоновой сети/component-update/sync/translate, отключён
+/// BackForwardCache (не держит замороженные копии страниц в ОЗУ).
+pub const SLIM_WEBVIEW_ARGS: &str = "--process-per-site --renderer-process-limit=2 --disk-cache-size=52428800 --media-cache-size=33554432 --enable-low-end-device-mode --disable-background-networking --disable-component-update --disable-default-apps --disable-sync --disable-translate --disable-component-extensions-with-background-pages --disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication";
 pub fn create(
     win: &Window,
     proxy: Proxy,
     private: bool,
     profile: &str,
     state: &Value,
+    ctx: &mut WebContext,
 ) -> Result<WebView> {
     let id = win.id();
     let token = format!("{:016x}{:016x}", OsRng.next_u64(), OsRng.next_u64());
@@ -24,13 +84,30 @@ pub fn create(
         "if(self===top){{window.privateMode={private};window.initial={state};window.profile={};window.splashwavePost=(cmd,data)=>window.ipc.postMessage(JSON.stringify(['{token}',cmd,data]));}}",
         json!(profile)
     );
-    let mut builder=WebViewBuilder::new().with_incognito(private).with_background_color((25,25,30,255)).with_custom_protocol("splashwave".into(),|_,request|{
+    let media = media_dir(profile);
+    // Общий WebContext окна (тот же, что у вкладок): UI и страницы делят
+    // один браузерный и GPU-процессы движка вместо отдельных env.
+    let mut builder=WebViewBuilder::new_with_web_context(ctx).with_incognito(private).with_background_color((25,25,30,255)).with_custom_protocol("splashwave".into(),|_,request|{
  let (status,mime,body):(u16,_,&'static [u8])=match request.uri().path(){
  "/"|"/index.html"=>(200,"text/html; charset=utf-8",include_bytes!(concat!(env!("OUT_DIR"),"/index.html"))),
  "/dusk.jpg"=>(200,"image/jpeg",include_bytes!("../public/dusk.jpg")),
  "/logo.png"=>(200,"image/png",include_bytes!("../assets/my_logo.png")),
  _=>(404,"text/plain",b"Not found")};
- Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; media-src data: https: http:; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'").body(Cow::Borrowed(body)).unwrap()
+ Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data: splashwave-media:; media-src data: https: http: splashwave-media:; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'").body(Cow::Borrowed(body)).unwrap()
+ }).with_custom_protocol("splashwave-media".into(),move|_,request|{
+ // Медиа профиля напрямую с диска (без base64 в памяти): аватар, логотип,
+ // фон, PNG-стикер и звук. Имя файла — только basename без traversal.
+ let name=request.uri().path().trim_start_matches('/').rsplit('/').next().unwrap_or("");
+ let safe:String=name.chars().filter(|c|c.is_ascii_alphanumeric()||*c=='.'||*c=='-'||*c=='_').collect();
+ let (status,mime,body):(u16,_,Vec<u8>)=match std::fs::read(media.join(&safe)){
+  Ok(bytes)=>{
+   let ext=safe.rsplit('.').next().unwrap_or("");
+   let mime=match ext{"jpg"|"jpeg"=>"image/jpeg","webp"=>"image/webp","gif"=>"image/gif","svg"=>"image/svg+xml","ico"=>"image/x-icon","mp3"=>"audio/mpeg","wav"=>"audio/wav","ogg"=>"audio/ogg",_=>"image/png"};
+   (200,mime,bytes)
+  }
+  Err(_)=>(404,"text/plain",Vec::new())
+ };
+ Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Cache-Control","no-store").body(Cow::Owned(body)).unwrap()
  }).with_initialization_script(init).with_ipc_handler(move|r|{
  if let Ok((key,cmd,data))=serde_json::from_str::<(String,String,Value)>(r.body()){if key==token{let _=proxy.send_event(Msg::Command(id,cmd,data));}}
  }).with_navigation_handler(|url|matches!(url.as_str(),"splashwave://localhost/"|"http://splashwave.localhost/"|"https://splashwave.localhost/"|"about:blank"))
