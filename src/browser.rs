@@ -24,7 +24,6 @@ struct View {
     id: String,
     url: String,
     ids: Vec<String>,
-    internal: bool,
     top: u32,
     timer: u64,
     script: String,
@@ -109,7 +108,7 @@ pub struct Browser {
     logo: String,
     jobs: HashMap<String, tokio::sync::watch::Sender<bool>>,
     menu_open: bool,
-    internal_page: bool,
+    pub is_modal_open: bool,
 }
 const DEFAULT_ICON: &[u8] = include_bytes!("../assets/icon.ico");
 fn default_icon() -> Option<Icon> {
@@ -180,7 +179,7 @@ impl Browser {
             std::fs::create_dir_all(dir)?;
         }
         let ctx = WebContext::new(path);
-        let b = Self {
+        let mut b = Self {
             pages: HashMap::new(),
             ui,
             ctx,
@@ -196,21 +195,27 @@ impl Browser {
             logo: String::new(),
             jobs: HashMap::new(),
             menu_open: false,
-            internal_page: false,
+            is_modal_open: false,
         };
         b.update_layout();
         Ok(b)
     }
-    // Единая перестановка вкладки: при открытом меню страница сужается
-    // на MENU_WIDTH (прямоугольники страницы и панели не пересекаются).
-    pub fn update_layout(&self) {
+    // Единственное место управления видимостью tab_webview.
+    // is_modal_open — единственный источник истины: другие вызовы
+    // set_visible в коде запрещены, чтобы нельзя было случайно
+    // показать страницу поверх внутренних панелей.
+    pub fn update_layout(&mut self) {
         let _ = self.ui.set_bounds(bounds(&self.window, 0, false));
-        if let Some(p) = self.pages.get(&self.current) {
-            let _ = p.view.set_bounds(bounds(
-                &self.window,
-                self.top,
-                self.menu_open && !self.internal_page,
-            ));
+        for (id, p) in self.pages.iter_mut() {
+            let is_current = id == &self.current;
+            let _ = p.view.set_visible(is_current && !self.is_modal_open);
+            if is_current {
+                let _ = p.view.set_bounds(bounds(
+                    &self.window,
+                    self.top,
+                    self.menu_open && !self.is_modal_open,
+                ));
+            }
         }
     }
     pub fn discard(&mut self) {
@@ -236,17 +241,30 @@ impl Browser {
     fn view(&mut self, s: View) -> Result<()> {
         self.top = s.top;
         self.menu_open = s.menu_open;
-        self.internal_page = s.internal;
         self.timeout = Duration::from_secs(s.timer.saturating_mul(60));
         if self.current != s.id {
+            // Переключение вкладок сбрасывает модальное состояние;
+            // видимостью всех страниц рулит update_layout().
+            self.is_modal_open = false;
             if let Some(p) = self.pages.get_mut(&self.current) {
                 p.last = Instant::now();
-                p.view.set_visible(false)?;
             }
         }
         self.pages.retain(|k, _| s.ids.contains(k));
         let url = normalize_url(&s.url);
         self.current = s.id;
+        // Навигация на другой URL сбрасывает модальное состояние.
+        // Переключения разделов внутри настроек URL не меняют —
+        // is_modal_open остаётся true до явного закрытия/назад.
+        if !url.is_empty()
+            && self
+                .pages
+                .get(&self.current)
+                .map(|p| &p.url != &url)
+                .unwrap_or(true)
+        {
+            self.is_modal_open = false;
+        }
         if url.is_empty() {
             self.pages.remove(&self.current);
             self.ui.focus()?;
@@ -271,7 +289,7 @@ impl Browser {
             let c = a.clone();
             let d = a.clone();
             let init=format!(r#"window.SplashWaveMC=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{SplashWaveMC.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
-            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,self.menu_open && !self.internal_page)).with_visible(!self.internal_page).with_devtools(true)
+            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,self.menu_open && !self.is_modal_open)).with_visible(!self.is_modal_open).with_devtools(true)
  .with_navigation_handler(|s|s.starts_with("https://")||s.starts_with("http://"))
  .with_on_page_load_handler(move|event,url|{if matches!(event,PageLoadEvent::Finished){let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}})
  .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let _=b.send_event(Msg::Update(id,"popup",json!(url)));}NewWindowResponse::Deny})
@@ -290,17 +308,14 @@ impl Browser {
             );
         }
         self.update_layout();
+        if self.is_modal_open {
+            self.ui.focus()?;
+        }
         if let Some(p) = self.pages.get(&self.current) {
             p.view.zoom(s.zoom / 100.)?;
-            // Единое правило слоёв: страница видна только вне внутренних
-            // страниц. При открытом меню (internal=false) она сужена,
-            // но не скрыта; переключения внутри настроек флаг не сбрасывают.
-            p.view.set_visible(!self.internal_page)?;
-            if self.internal_page {
-                self.ui.focus()?;
-            }
         }
-        // Боковая панель меню учтена в update_layout() выше.
+        // Видимость и геометрия страниц — только update_layout()
+        // по is_modal_open; боковая панель меню учтена там же.
         Ok(())
     }
     fn save(&mut self, d: &Value, db: &Db) -> Result<()> {
@@ -390,6 +405,10 @@ impl Browser {
                 page.view.evaluate_script(&js)?;
             }
             "view" => self.view(serde_json::from_value(d.clone())?)?,
+            "set_modal" => {
+                self.is_modal_open = d.as_bool().unwrap_or(false);
+                self.update_layout();
+            }
             "save" => self.save(d, db)?,
             "history_add" => {
                 if !self.private {

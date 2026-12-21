@@ -56,7 +56,7 @@ fn main() -> Result<()> {
                 | WindowEvent::ScaleFactorChanged { .. },
                 ..
             } => {
-                if let Some(b) = windows.get(&window_id) {
+                if let Some(b) = windows.get_mut(&window_id) {
                     b.update_layout()
                 }
             }

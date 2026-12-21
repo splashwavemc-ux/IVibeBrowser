@@ -351,6 +351,11 @@ export default function App() {
         setAvatarDraft(p.avatar || "");
       }
       if (i === 4) setConfirmHist(false);
+      // Явная модалка в Rust: внутренние панели — true (переключения
+      // внутри настроек шлют только true), закрытие — false.
+      // Боковое меню (20) модалку не трогает.
+      if (i === -1) send("set_modal", false);
+      else if (i !== 20) send("set_modal", true);
       input("");
       value("");
       show(i);
@@ -362,7 +367,9 @@ export default function App() {
       update({
         active: Math.min(Math.max(0, b.active), p.tabs.length - 1),
       });
-    show(b && b.panel >= 0 && b.panel !== 20 ? b.panel : -1);
+    const target = b && b.panel >= 0 && b.panel !== 20 ? b.panel : -1;
+    send("set_modal", target !== -1);
+    show(target);
   }
   const info = (s: string) => {
     notify(s);
@@ -545,7 +552,6 @@ export default function App() {
       inc: !!current.inc,
       url,
       ids: p.tabs.map((x) => x.id),
-      internal: panel !== -1 && panel !== 20,
       menu_open: panel === 20,
       top: p.bar ? 126 : 92,
       timer: Math.ceil(p.timer),
