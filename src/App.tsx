@@ -1255,12 +1255,6 @@ export default function App() {
                 }}
               />
             )}
-            <footer>
-              <button onClick={() => open(13)}>
-                <I.SlidersHorizontal />
-                Настроить
-              </button>
-            </footer>
           </>
         )}
       </main>
@@ -1283,12 +1277,17 @@ export default function App() {
         >
           <article className={panel === 20 ? "side-menu" : undefined}>
             {panel === 20 ? (
-              icons.map((Icon, i) => (
-                <button key={i} onClick={() => action(i)}>
-                  <Icon />
-                  {names[i]}
-                </button>
-              ))
+              icons.map((Icon, i) =>
+                // «Персонализация» (13) убрана из главного меню: раздел
+                // доступен только из Настроек. Индексы не сдвигаем —
+                // icons/names выровнены по номерам панелей.
+                i === 13 ? null : (
+                  <button key={i} onClick={() => action(i)}>
+                    <Icon />
+                    {names[i]}
+                  </button>
+                ),
+              )
             ) : (
               <>
                 <div className="row">
