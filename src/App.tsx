@@ -723,6 +723,11 @@ export default function App() {
         // Rust очистил фон в SQLite — синхронизируем состояние:
         // Speed Dial сразу теряет видео/фото и показывает дефолт.
         update({ bgimg: d?.bgimg || "", video: d?.video || "" });
+      } else if (k === "png_removed") {
+        // Rust очистил PNG-объект в SQLite — синхронизируем состояние:
+        // перетаскиваемый стикер на стартовой странице исчезает сразу,
+        // координаты сброшены к дефолтным.
+        update({ png: d?.png || "", x: d?.x ?? 10, y: d?.y ?? 20 });
       } else if (k === "download_dir") {
         update({ downloadDir: d });
       } else if (k === "nav_start") {
@@ -1805,10 +1810,25 @@ export default function App() {
                           <I.Upload />
                           {i ? "Добавить PNG-объект" : "Звук при наведении"}
                         </button>
-                        {p[k] &&
+                        {k === "png" ? (
+                          <button
+                            disabled={!p.png}
+                            onClick={() => {
+                              // Сразу убираем стикер в интерфейсе; Rust по
+                              // команде remove_png_sticker затирает png/x/y
+                              // в SQLite и подтверждает нотой png_removed.
+                              update({ png: "", x: 10, y: 20 });
+                              if (native) send("remove_png_sticker");
+                            }}
+                          >
+                            <I.Trash2 /> Удалить PNG-объект
+                          </button>
+                        ) : (
+                          p[k] &&
                           btn("Убрать", <I.Trash2 />, () =>
                             update({ [k]: "" }),
-                          )}
+                          )
+                        )}
                       </div>
                     ))}
                   </>

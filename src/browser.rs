@@ -1468,6 +1468,17 @@ impl Browser {
                     json!({"bgimg": "", "video": ""}),
                 );
             }
+            "remove_png_sticker" | "clear_sticker" => {
+                // Кнопка «Удалить PNG-объект» (Настройки → Кастомизация):
+                // Rust затирает путь и координаты стикера в SQLite
+                // (clear_png_sticker) и уведомляет фронт нотой
+                // png_removed — перетаскиваемый PNG на стартовой
+                // странице исчезает мгновенно, без перезапуска.
+                if !self.private {
+                    db.clear_png_sticker(&self.profile)?;
+                }
+                self.receive("png_removed", json!({ "png": "", "x": 10, "y": 20 }));
+            }
             "reorder_tabs" => {
                 // Перестановка вкладок drag-and-drop. Фронт уже применил порядок
                 // локально; здесь фиксируем тот же в self.tab_ids — по готовому

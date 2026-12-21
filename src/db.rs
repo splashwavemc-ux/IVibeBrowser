@@ -45,6 +45,20 @@ impl Db {
             .execute("INSERT OR REPLACE INTO profiles VALUES(?,?)", [id, data])?;
         Ok(())
     }
+    /// Удалить перетаскиваемый PNG-объект стартовой страницы: очистить
+    /// его путь (data URL — ключ `png`) и сбросить координаты к
+    /// дефолтным (`x`=10, `y`=20, как в начальном состоянии фронта)
+    /// в JSON-состоянии профиля в SQLite.
+    pub fn clear_png_sticker(&self, profile: &str) -> Result<()> {
+        let mut state: Value =
+            serde_json::from_str(&self.load(profile)).unwrap_or_else(|_| json!({}));
+        if let Some(obj) = state.as_object_mut() {
+            obj.insert("png".into(), json!(""));
+            obj.insert("x".into(), json!(10));
+            obj.insert("y".into(), json!(20));
+        }
+        self.save(profile, &state.to_string())
+    }
     /// Последние 1500 посещений профиля, от новых к старым.
     pub fn history(&self, profile: &str) -> Vec<HistRow> {
         let Ok(mut stmt) = self.0.prepare(
