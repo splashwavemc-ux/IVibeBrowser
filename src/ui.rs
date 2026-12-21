@@ -18,7 +18,7 @@ pub fn create(
         "if(self===top){{window.privateMode={private};window.initial={state};window.profile={};window.splashwavePost=(cmd,data)=>window.ipc.postMessage(JSON.stringify(['{token}',cmd,data]));}}",
         json!(profile)
     );
-    let view=WebViewBuilder::new().with_incognito(private).with_background_color((25,25,30,255)).with_custom_protocol("splashwave".into(),|_,request|{
+    let mut builder=WebViewBuilder::new().with_incognito(private).with_background_color((25,25,30,255)).with_custom_protocol("splashwave".into(),|_,request|{
  let (status,mime,body):(u16,_,&'static [u8])=match request.uri().path(){
  "/"|"/index.html"=>(200,"text/html; charset=utf-8",include_bytes!(concat!(env!("OUT_DIR"),"/index.html"))),
  "/dusk.jpg"=>(200,"image/jpeg",include_bytes!("../public/dusk.jpg")),
@@ -28,6 +28,17 @@ pub fn create(
  }).with_initialization_script(init).with_ipc_handler(move|r|{
  if let Ok((key,cmd,data))=serde_json::from_str::<(String,String,Value)>(r.body()){if key==token{let _=proxy.send_event(Msg::Command(id,cmd,data));}}
  }).with_navigation_handler(|url|matches!(url.as_str(),"splashwave://localhost/"|"http://splashwave.localhost/"|"https://splashwave.localhost/"|"about:blank"))
- .with_url("splashwave://localhost/").build_as_child(win)?;
+ .with_url("splashwave://localhost/");
+    // Экономные флаги WebView2 (Windows): лимит дискового кэша 32 МБ и
+    // отключение невостребованных браузерных подсистем — меньше ОЗУ
+    // у браузерного процесса движка. Применяются при создании env.
+    #[cfg(target_os = "windows")]
+    {
+        use wry::WebViewBuilderExtWindows as _;
+        builder = builder.with_additional_browser_args(
+            "--disk-cache-size=33554432 --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication",
+        );
+    }
+    let view=builder.build_as_child(win)?;
     Ok(view)
 }

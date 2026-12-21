@@ -206,7 +206,7 @@ const initial = {
   },
   sitePermsSites: {} as Record<string, Record<string, string>>,
   cookies: "allow",
-  timer: 5,
+  timer: 2,
   script: "",
   css: "",
   vault: "",

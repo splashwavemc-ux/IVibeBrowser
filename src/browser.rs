@@ -771,7 +771,7 @@ impl Browser {
             profile,
             current: String::new(),
             top: 92,
-            timeout: Duration::from_secs(300),
+            timeout: Duration::from_secs(120),
             sound: None,
             sound_src: String::new(),
             logo: String::new(),
@@ -1221,6 +1221,16 @@ impl Browser {
  .with_initialization_script(init).with_url(&url);
             if js_off {
                 builder = builder.with_javascript_disabled();
+            }
+            // Экономные флаги WebView2 (Windows): лимит дискового кэша
+            // 32 МБ и отключение невостребованных подсистем движка
+            // (свой переводчик ходит в API сам, кастинг/подсказки не нужны).
+            #[cfg(target_os = "windows")]
+            {
+                use wry::WebViewBuilderExtWindows as _;
+                builder = builder.with_additional_browser_args(
+                    "--disk-cache-size=33554432 --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication",
+                );
             }
             let view = builder.build_as_child(&self.window)?;
             attach_permissions(&view, self.perms.clone());
