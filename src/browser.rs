@@ -52,7 +52,7 @@ struct Page {
     suspended: bool,
     /// Вкладка содержит HTML5-fullscreen элемент (видео на весь экран):
     /// окно браузера — fullscreen поверх панели задач, тулбар скрыт.
-    html_fs: bool,
+    is_video_fullscreen: bool,
 }
 
 /// Железобетонная нормализация адреса на стороне Rust (страховка к фронтовой):
@@ -514,11 +514,11 @@ fn attach_permissions(_view: &WebView, _perms: Arc<Mutex<PermState>>) {}
 /// подписываемся на ContainsFullScreenElementChanged базовой
 /// ICoreWebView2. При входе элемента страницы в fullscreen главное
 /// окно переходит в полноэкранный режим поверх панели задач и прячет
-/// тулбар (см. Browser::set_html_fs); при выходе — восстанавливает
+/// тулбар (см. Browser::set_video_fullscreen); при выходе — восстанавливает
 /// хром и размер (если не включён ручной F11). Событие шлём в event
 /// loop через Msg::Update("fullscreen", {"id": tabId, "on": bool}).
 #[cfg(target_os = "windows")]
-fn attach_html_fs(view: &WebView, id: String, win: WindowId, proxy: Proxy) {
+fn attach_video_fullscreen(view: &WebView, id: String, win: WindowId, proxy: Proxy) {
     use webview2_com::ContainsFullScreenElementChangedEventHandler;
     use wry::WebViewExtWindows;
     let wv = view.webview();
@@ -547,7 +547,7 @@ fn attach_html_fs(view: &WebView, id: String, win: WindowId, proxy: Proxy) {
     };
 }
 #[cfg(not(target_os = "windows"))]
-fn attach_html_fs(_view: &WebView, _id: String, _win: WindowId, _proxy: Proxy) {}
+fn attach_video_fullscreen(_view: &WebView, _id: String, _win: WindowId, _proxy: Proxy) {}
 
 /// Подстроки рекламных/аналитических хостов: запросы к ним на уровне
 /// сети WebView2 получают пустой ответ 403 вместо настоящих ресурсов.
@@ -796,7 +796,7 @@ pub struct Browser {
     /// два независимых состояния, нельзя их смешивать: ручной F11
     /// главный (восстановление окна только по его отмене).
     manual_fs: bool,
-    html_fs: bool,
+    pub is_video_fullscreen: bool,
     timeout: Duration,
     sound: Option<Audio>,
     sound_src: String,
@@ -999,7 +999,7 @@ impl Browser {
             fs_saved: None,
             fs_last_toggle: None,
             manual_fs: false,
-            html_fs: false,
+            is_video_fullscreen: false,
             timeout: Duration::from_secs(120),
             sound: None,
             sound_src: String::new(),
@@ -1044,7 +1044,7 @@ impl Browser {
         if let Some((pos, size, maximized)) = self.fs_saved.take() {
             // Выход из ручного F11 снимает always-on-top безоговорочно:
             // окно больше не должно перекрывать панель задач Windows.
-            // Если при этом открыто HTML5-fullscreen видео, set_html_fs
+            // Если при этом открыто HTML5-fullscreen видео, set_video_fullscreen
             // вернёт topmost и снова растянет окно на монитор ниже.
             self.window.set_always_on_top(false);
             if maximized {
@@ -1057,10 +1057,10 @@ impl Browser {
             // HTML5-fullscreen видео поверх ручного F11: после выхода
             // из F11 восстанавливаем его состояние (или прячем хром,
             // если видео ещё на весь экран).
-            let was_html = self.html_fs;
+            let was_html = self.is_video_fullscreen;
             if was_html {
-                self.html_fs = false;
-                self.set_html_fs(true);
+                self.is_video_fullscreen = false;
+                self.set_video_fullscreen(true);
             }
         } else {
             // tao 0.34: outer_position() возвращает Result — при ошибке
@@ -1098,7 +1098,7 @@ impl Browser {
     /// Эффективная высота тулбара: 0, пока открыто HTML5-fullscreen
     /// видео (верхний хром скрыт, включая полосу под вкладками).
     fn eff_top(&self) -> u32 {
-        if self.html_fs {
+        if self.is_video_fullscreen {
             0
         } else {
             self.top
@@ -1109,11 +1109,11 @@ impl Browser {
     /// браузера (вкладка занимает 100% окна от (0,0)); off = хром
     /// обратно и обычный размер окна, ТОЛЬКО если пользователь
     /// сам не включил ручной F11 (manual_fs) — ручной режим главный.
-    fn set_html_fs(&mut self, on: bool) {
-        if self.html_fs == on {
+    fn set_video_fullscreen(&mut self, on: bool) {
+        if self.is_video_fullscreen == on {
             return;
         }
-        self.html_fs = on;
+        self.is_video_fullscreen = on;
         if on {
             // Обычный режим (ручной F11 выключен, fs_saved пуст):
             // запоминаем текущую геометрию, чтобы при выходе из
@@ -1162,8 +1162,8 @@ impl Browser {
     }
     /// Время жизни окна: если текущая вкладка ещё в HTML5-fullscreen,
     /// возвращаем хром перед уничтожением событиями навигации.
-    fn page_html_fs(&self, id: &str) -> bool {
-        self.pages.get(id).map(|p| p.html_fs).unwrap_or(false)
+    fn page_is_video_fullscreen(&self, id: &str) -> bool {
+        self.pages.get(id).map(|p| p.is_video_fullscreen).unwrap_or(false)
     }
     pub fn update_layout(&mut self) {
         let _ = self.ui.set_bounds(bounds(&self.window, 0, 0.));
@@ -1673,11 +1673,11 @@ impl Browser {
         // Смена вкладки во время HTML5-fullscreen видео: новая вкладка
         // не в fullscreen — возвращаем хром и обычный размер окна
         // (если вручную не включён F11) и уведомляем фронт.
-        if switched && self.html_fs && !self.page_html_fs(&self.current) {
-            self.set_html_fs(false);
+        if switched && self.is_video_fullscreen && !self.page_is_video_fullscreen(&self.current) {
+            self.set_video_fullscreen(false);
             let _ = self
                 .ui
-                .evaluate_script("window.eventSplashWaveMC?.(\"html_fs\",false)");
+                .evaluate_script("window.eventSplashWaveMC?.(\"video_fullscreen\",false)");
         }
         // Настоящая навигация (новый URL или страницы ещё нет — переход
         // со стартовой страницы на внешний сайт): страница обязана
@@ -1772,6 +1772,7 @@ impl Browser {
             let perms_popup = self.perms.clone();
             let key_popup = key.clone();
             let key_tr = key.clone();
+            let key_fs = key.clone();
             let init=format!(r#"window.SplashWaveMC=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{SplashWaveMC.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
             let mut builder=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,0.)).with_visible(true).with_background_color((25,25,30,255)).with_devtools(true)
  .with_navigation_handler(|u|u.starts_with("https://")||u.starts_with("http://")||u.starts_with("about:")||u.starts_with("data:")||u.starts_with("blob:"))
@@ -1779,7 +1780,8 @@ impl Browser {
  .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let mode=perms_popup.lock().map(|p|p.popups.clone()).unwrap_or_else(|_|"ask".to_owned());if mode=="allow"{return NewWindowResponse::Allow;}if mode=="block"{return NewWindowResponse::Deny;}let _=b.send_event(Msg::Command(id,"open_here".into(),json!([key_popup,url])));}NewWindowResponse::Deny})
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
  .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||e.key==='Escape'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
- .with_ipc_handler(move|r|{let body=r.body();if body.len()<2000000{if let Ok(data)=serde_json::from_str::<Value>(body){if let Some("search_new_tab")=data["type"].as_str(){if let Some(q)=data["query"].as_str(){let _=d.send_event(Msg::Command(id,"search_new_tab".into(),json!(q)));}}else if let Some("translate_dom")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_dom".into(),json!([key_tr,data])));}else if let Some("translate_page")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_page".into(),json!([key_tr])));}else if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
+ .with_ipc_handler(move|r|{let body=r.body();if body.len()<2000000{if let Ok(data)=serde_json::from_str::<Value>(body){if let Some("search_new_tab")=data["type"].as_str(){if let Some(q)=data["query"].as_str(){let _=d.send_event(Msg::Command(id,"search_new_tab".into(),json!(q)));}}else if let Some("translate_dom")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_dom".into(),json!([key_tr,data])));}else if let Some("translate_page")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_page".into(),json!([key_tr])));}else if let Some("video_fullscreen")=data["type"].as_str(){let on=data["active"].as_bool().unwrap_or(false);let _=d.send_event(Msg::Update(id,"video_fullscreen",json!({"id":key_fs,"on":on})));}else if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
+ .with_initialization_script("try{var swFs=function(){var el=document.fullscreenElement||document.webkitFullscreenElement||null;try{window.ipc.postMessage(JSON.stringify({type:'video_fullscreen',active:!!el}));}catch(err){}};document.addEventListener('fullscreenchange',swFs,true);document.addEventListener('webkitfullscreenchange',swFs,true);}catch(err){}")
  .with_initialization_script("try{window.open=function(u){if(u)window.location.href=u;return null;};document.addEventListener('click',function(e){if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a||a.hasAttribute('download'))return;var h=a.href||'';if((h.indexOf('http://')===0||h.indexOf('https://')===0)&&(a.getAttribute('target')||'').toLowerCase()==='_blank'){e.preventDefault();e.stopPropagation();window.location.href=h;}},true);}catch(err){}")
  .with_initialization_script("try{var cm=null;function cmClose(){if(cm){cm.remove();cm=null;}}document.addEventListener('mousedown',function(e){if(cm&&e.button===0&&!cm.contains(e.target))cmClose();},true);document.addEventListener('keydown',function(e){if(e.key==='Escape')cmClose();},true);window.addEventListener('blur',cmClose);document.addEventListener('contextmenu',function(e){e.preventDefault();e.stopPropagation();cmClose();var sel=window.getSelection();var text=sel?sel.toString():'';var selText=text.trim();var tgt=e.target;var field=tgt&&tgt.closest?tgt.closest('input,textarea'):null;var editable=!!(tgt&&tgt.isContentEditable);var items=[];function item(label,fn){items.push({label:label,fn:fn});}if(selText.length>0){item('Копировать',function(){var ok=false;try{ok=document.execCommand('copy');}catch(err){}if(!ok&&navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).catch(function(){});}});var snip=selText.slice(0,25)+(selText.length>25?'...':'');item('Найти «'+snip+'» в браузере',function(){try{window.ipc.postMessage(JSON.stringify({type:'search_new_tab',query:selText.slice(0,1000)}));}catch(err){}});item('Перевести страницу',function(){try{window.ipc.postMessage(JSON.stringify({type:'translate_page'}));}catch(err){}});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});}else{item('Назад',function(){window.history.back();});item('Вперёд',function(){window.history.forward();});item('Перезагрузить',function(){window.location.reload();});item('Перевести страницу',function(){try{window.ipc.postMessage(JSON.stringify({type:'translate_page'}));}catch(err){}});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});if(field||editable){item('Вставить',function(){var el=field||tgt;var paste=function(t){try{el.focus();if(el.setRangeText){var s=typeof el.selectionStart==='number'?el.selectionStart:0;var en=typeof el.selectionEnd==='number'?el.selectionEnd:s;el.setRangeText(t,s,en,'end');el.dispatchEvent(new Event('input',{bubbles:true}));}else{document.execCommand('paste');}}catch(err){try{document.execCommand('paste');}catch(e2){}}};if(navigator.clipboard&&navigator.clipboard.readText){navigator.clipboard.readText().then(paste).catch(function(){try{document.execCommand('paste');}catch(err){}});}else{try{document.execCommand('paste');}catch(err){}}});}}cm=document.createElement('div');cm.style.cssText='position:fixed;z-index:2147483647;min-width:190px;padding:5px;background:#1d1f26;color:#e8e8f2;border:1px solid rgba(255,255,255,0.12);border-radius:9px;box-shadow:0 10px 32px rgba(0,0,0,0.5);font:13px system-ui,sans-serif;';items.forEach(function(it){var b=document.createElement('div');b.textContent=it.label;b.style.cssText='padding:6px 11px;border-radius:6px;cursor:pointer;white-space:nowrap;';b.addEventListener('mouseenter',function(){b.style.background='rgba(167,139,250,0.25)';});b.addEventListener('mouseleave',function(){b.style.background='transparent';});b.addEventListener('click',function(ev){ev.stopPropagation();cmClose();it.fn();});cm.appendChild(b);});document.body.appendChild(cm);var x=e.clientX,y=e.clientY;var mw=cm.offsetWidth,mh=cm.offsetHeight;if(x+mw>window.innerWidth-6)x=Math.max(6,window.innerWidth-mw-6);if(y+mh>window.innerHeight-6)y=Math.max(6,window.innerHeight-mh-6);cm.style.left=x+'px';cm.style.top=y+'px';},true);}catch(err){}")
  .with_initialization_script(init).with_url(&url);
@@ -1797,7 +1799,7 @@ impl Browser {
             let view = builder.build_as_child(&self.window)?;
             attach_permissions(&view, self.perms.clone());
             attach_memory_slim(&view);
-            attach_html_fs(
+            attach_video_fullscreen(
                 &view,
                 self.current.clone(),
                 self.window.id(),
@@ -1813,7 +1815,7 @@ impl Browser {
                     inc: self.private || s.inc,
                     loading,
                     suspended: false,
-                    html_fs: false,
+                    is_video_fullscreen: false,
                 },
             );
         }
@@ -2295,18 +2297,18 @@ impl Browser {
             // Esc). d = {"id": tabId, "on": bool}. Применяем только к
             // текущей вкладке; фоновая вкладка с fullscreen не должна
             // трогать главное окно.
-            "fullscreen" => {
+            "fullscreen" | "video_fullscreen" => {
                 let id = d.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let on = d.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
                 if let Some(p) = self.pages.get_mut(id) {
-                    p.html_fs = on;
+                    p.is_video_fullscreen = on;
                 }
                 if id == self.current {
-                    self.set_html_fs(on);
+                    self.set_video_fullscreen(on);
                     // Фронт прячет шапку (вкладки + адресная строка),
                     // чтобы видео заняло 100% экрана без хрома браузера.
                     let _ = self.ui.evaluate_script(&format!(
-                        "window.eventSplashWaveMC?.(\"html_fs\",{on})"
+                        "window.eventSplashWaveMC?.(\"video_fullscreen\",{on})"
                     ));
                 }
             }

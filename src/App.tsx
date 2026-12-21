@@ -703,7 +703,7 @@ export default function App() {
   useEffect(() => {
     w.eventSplashWaveMC = (k: string, d: any) => {
       if (k === "awake") status(d);
-      else if (k === "html_fs") setVfs(d === true);
+      else if (k === "video_fullscreen") setVfs(d === true);
       else if (k === "vault") {
         pending.get(d[0])?.(d[1]);
         pending.delete(d[0]);
