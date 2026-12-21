@@ -813,7 +813,11 @@ export default function App() {
     );
   return (
     <div
-      className={"app " + (p.light ? "light" : "")}
+      className={
+        "app " +
+        (p.light ? "light" : "") +
+        (panel >= 0 && panel !== 20 ? " internal-open" : "")
+      }
       onMouseOver={(e) => {
         if (!p.sound) return;
         const b = (e.target as HTMLElement).closest("button");

@@ -149,7 +149,8 @@ pub enum ViewMode {
     WebTab,
     /// Открыта только боковая панель ☰ справа, сайт виден слева (ужат на 300px).
     SideMenu,
-    /// Открыт конкретный раздел (settings/history/...); webview вкладки скрыт.
+    /// Открыт конкретный раздел: справа компактная панель 440px,
+    /// вкладка слева остаётся видимой (сужена на ширину панели).
     InternalPage(String),
 }
 fn page_name(panel: i32) -> &'static str {
@@ -235,13 +236,12 @@ fn default_icon() -> Option<Icon> {
     Icon::from_rgba(img.into_raw(), width, height).ok()
 }
 const MENU_WIDTH: f64 = 300.;
-fn bounds(win: &Window, top: u32, side_menu: bool) -> Rect {
+/// Ширина компактной панели внутренних разделов справа
+/// (синхронно с .overlay.internal article в CSS).
+const INTERNAL_WIDTH: f64 = 440.;
+fn bounds(win: &Window, top: u32, shrink_right: f64) -> Rect {
     let s = win.inner_size().to_logical::<u32>(win.scale_factor());
-    let width = if side_menu {
-        s.width.saturating_sub(MENU_WIDTH as u32)
-    } else {
-        s.width
-    };
+    let width = s.width.saturating_sub(shrink_right as u32);
     Rect {
         position: LogicalPosition::new(0, top).into(),
         size: LogicalSize::new(width.max(1), s.height.saturating_sub(top).max(1)).into(),
@@ -369,20 +369,26 @@ impl Browser {
         b.update_layout();
         Ok(b)
     }
-    // Видимость и геометрия вкладок — исключительно по ViewMode:
-    // WebTab — текущая видна на полную ширину; SideMenu — видна, ужата
-    // на 300px справа под панель ☰; InternalPage — скрыта (поверх неё
-    // внутренний раздел в UI). set_visible(false) живёт только здесь;
-    // исключение — явный set_visible(true) в начале навигации в view().
+    // Видимость и геометрия вкладок — исключительно по ViewMode, только
+    // Split Layout (без наложения поверх native webview): текущая вкладка
+    // всегда видна и сужается справа ровно на ширину активной панели —
+    // SideMenu на 300px, InternalPage на 440px, WebTab на всю ширину.
     pub fn update_layout(&mut self) {
-        let _ = self.ui.set_bounds(bounds(&self.window, 0, false));
-        let internal = self.view_mode.is_internal();
-        let side = self.view_mode == ViewMode::SideMenu;
+        let _ = self.ui.set_bounds(bounds(&self.window, 0, 0.));
+        // Split Layout: tab_webview не скрывается и не перекрывает панели UI —
+        // он сужается справа на ширину активной панели. Справа в UI-webview
+        // видна только сама панель, остальное закрыто вкладкой: фон главного
+        // меню вместо раздела всплыть не может ни в одном режиме.
+        let shrink = match &self.view_mode {
+            ViewMode::SideMenu => MENU_WIDTH,
+            ViewMode::InternalPage(_) => INTERNAL_WIDTH,
+            ViewMode::WebTab => 0.,
+        };
         for (id, p) in self.pages.iter_mut() {
             let is_current = id == &self.current;
-            let _ = p.view.set_visible(is_current && !internal);
+            let _ = p.view.set_visible(is_current);
             if is_current {
-                let _ = p.view.set_bounds(bounds(&self.window, self.top, side));
+                let _ = p.view.set_bounds(bounds(&self.window, self.top, shrink));
             }
         }
     }
@@ -407,9 +413,10 @@ impl Browser {
         };
         self.set_view_mode(next);
     }
-    /// Синхронизация после смены режима: видимость/геометрия tab_webview
-    /// строго по ViewMode (WebTab — 100% ширины и виден; SideMenu — виден,
-    /// ужат на 300px; InternalPage — скрыт) + авторитетная нота в JS,
+    /// Синхронизация после смены режима: геометрия tab_webview строго по
+    /// ViewMode (WebTab — 100% ширины; SideMenu — ужат на 300px;
+    /// InternalPage — ужат на 440px под компактную панель раздела)
+    /// + авторитетная нота в JS,
     /// чтобы фронт принудительно спрятал меню и показал нужный раздел.
     pub fn sync_ui_state(&mut self) {
         self.update_layout();
@@ -577,7 +584,7 @@ impl Browser {
             // живёт в потоке event loop, заимствование HashMap — не блокировка.
             if let Some(p) = self.pages.get_mut(&self.current) {
                 let _ = p.view.set_visible(true);
-                let _ = p.view.set_bounds(bounds(&self.window, self.top, false));
+                let _ = p.view.set_bounds(bounds(&self.window, self.top, 0.));
                 p.loading = None;
             }
             self.update_layout();
@@ -600,7 +607,7 @@ impl Browser {
             let d = a.clone();
             let e = a.clone();
             let init=format!(r#"window.SplashWaveMC=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{SplashWaveMC.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
-            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,false)).with_visible(true).with_background_color((25,25,30,255)).with_devtools(true)
+            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,0.)).with_visible(true).with_background_color((25,25,30,255)).with_devtools(true)
  .with_navigation_handler(|u|u.starts_with("https://")||u.starts_with("http://")||u=="about:blank")
  .with_on_page_load_handler(move|event,url|{match event{PageLoadEvent::Started=>{let _=e.send_event(Msg::Update(id,"nav_start",json!([key,url])));}PageLoadEvent::Finished=>{let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}}})
  .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let _=b.send_event(Msg::Update(id,"popup",json!(url)));}NewWindowResponse::Deny})

@@ -494,28 +494,44 @@ footer button:first-child svg:first-child {
    Справка и др.) — полноразмерный непрозрачный лист от низа тулбара до низа
    окна. Никакого прозрачного фона: сквозь раздел не просвечивает ни фон
    стартовой страницы, ни панель главного меню. */
+/* Внутренние разделы — компактная минималистичная панель справа (440px,
+   синхронно с INTERNAL_WIDTH в Rust): от низа тулбара до низа окна,
+   непрозрачный фон, тонкая левая граница. Вкладка слева остаётся живой
+   и видимой (Rust сужает её на те же 440px), поэтому вместо раздела
+   виден не фон главного меню, а сам открытый сайт; на стартовой
+   странице контент плавно сдвигается влево (padding-right у main). */
 .overlay.internal {
   top: 92px;
   left: 0;
   right: 0;
   bottom: 0;
-  background: #14161c;
-  background: var(--bar);
+  background: transparent;
   z-index: 5000;
-  justify-content: stretch;
+  justify-content: end;
   align-items: stretch;
   padding: 0;
 }
 .overlay.internal article {
-  width: 100%;
+  width: 440px;
+  max-width: 92vw;
   height: 100%;
   max-height: none;
   border: 0;
+  border-left: 1px solid var(--line);
   border-radius: 0;
   box-shadow: none;
   overflow-y: auto;
-  background: #14161c;
+  padding: 18px 20px;
+  gap: 12px;
+  font-size: 13.5px;
+  background: #181a20;
   background: var(--bar);
+}
+main {
+  transition: padding-right 0.18s ease;
+}
+.app.internal-open main {
+  padding-right: 440px;
 }
 article {
   background: var(--bar);
