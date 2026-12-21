@@ -206,6 +206,15 @@ impl PermState {
         }
     }
 }
+fn search_url(engine: &str, query: &str) -> String {
+    let enc = urlencoding::encode(query);
+    match engine {
+        "Яндекс" => format!("https://yandex.ru/search/?text={enc}"),
+        "DuckDuckGo" => format!("https://duckduckgo.com/?q={enc}"),
+        "Bing" => format!("https://www.bing.com/search?q={enc}"),
+        _ => format!("https://www.google.com/search?q={enc}"),
+    }
+}
 fn origin_of(url: &str) -> String {
     let rest = url.split("://").nth(1).unwrap_or(url);
     rest.split('/')
@@ -378,6 +387,7 @@ pub struct Browser {
     perms: Arc<Mutex<PermState>>,
     translate: bool,
     translate_lang: String,
+    engine: String,
     cookies_mode: String,
     download_dir: PathBuf,
 }
@@ -521,6 +531,7 @@ impl Browser {
             .as_str()
             .unwrap_or("ru")
             .to_owned();
+        let engine = state["engine"].as_str().unwrap_or("Google").to_owned();
         let cookies_mode = state["cookies"].as_str().unwrap_or("allow").to_owned();
 
         let ui = ui::create(&window, proxy.clone(), private, &profile, &state)?;
@@ -561,6 +572,7 @@ impl Browser {
             perms,
             translate,
             translate_lang,
+            engine,
             cookies_mode,
             download_dir,
         };
@@ -983,8 +995,9 @@ impl Browser {
  .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let mode=perms_popup.lock().map(|p|p.popups.clone()).unwrap_or_else(|_|"ask".to_owned());if mode=="allow"{return NewWindowResponse::Allow;}if mode=="block"{return NewWindowResponse::Deny;}let _=b.send_event(Msg::Command(id,"open_here".into(),json!([key_popup,url])));}NewWindowResponse::Deny})
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
  .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||e.key==='Escape'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
- .with_ipc_handler(move|r|{if r.body().len()<140{if let Ok(data)=serde_json::from_str::<Value>(r.body()){if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
+ .with_ipc_handler(move|r|{let body=r.body();if body.len()<8192{if let Ok(data)=serde_json::from_str::<Value>(body){if let Some("search_new_tab")=data["type"].as_str(){if let Some(q)=data["query"].as_str(){let _=d.send_event(Msg::Command(id,"search_new_tab".into(),json!(q)));}}else if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
  .with_initialization_script("try{window.open=function(u){if(u)window.location.href=u;return null;};document.addEventListener('click',function(e){if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a||a.hasAttribute('download'))return;var h=a.href||'';if((h.indexOf('http://')===0||h.indexOf('https://')===0)&&(a.getAttribute('target')||'').toLowerCase()==='_blank'){e.preventDefault();e.stopPropagation();window.location.href=h;}},true);}catch(err){}")
+ .with_initialization_script("try{var cm=null;function cmClose(){if(cm){cm.remove();cm=null;}}document.addEventListener('mousedown',function(e){if(cm&&e.button===0&&!cm.contains(e.target))cmClose();},true);document.addEventListener('keydown',function(e){if(e.key==='Escape')cmClose();},true);window.addEventListener('blur',cmClose);document.addEventListener('contextmenu',function(e){e.preventDefault();e.stopPropagation();cmClose();var sel=window.getSelection();var text=sel?sel.toString():'';var selText=text.trim();var tgt=e.target;var field=tgt&&tgt.closest?tgt.closest('input,textarea'):null;var editable=!!(tgt&&tgt.isContentEditable);var items=[];function item(label,fn){items.push({label:label,fn:fn});}if(selText.length>0){item('Копировать',function(){var ok=false;try{ok=document.execCommand('copy');}catch(err){}if(!ok&&navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).catch(function(){});}});var snip=selText.slice(0,25)+(selText.length>25?'...':'');item('Найти «'+snip+'» в браузере',function(){try{window.ipc.postMessage(JSON.stringify({type:'search_new_tab',query:selText.slice(0,1000)}));}catch(err){}});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});}else{item('Назад',function(){window.history.back();});item('Вперёд',function(){window.history.forward();});item('Перезагрузить',function(){window.location.reload();});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});if(field||editable){item('Вставить',function(){var el=field||tgt;var paste=function(t){try{el.focus();if(el.setRangeText){var s=typeof el.selectionStart==='number'?el.selectionStart:0;var en=typeof el.selectionEnd==='number'?el.selectionEnd:s;el.setRangeText(t,s,en,'end');el.dispatchEvent(new Event('input',{bubbles:true}));}else{document.execCommand('paste');}}catch(err){try{document.execCommand('paste');}catch(e2){}}};if(navigator.clipboard&&navigator.clipboard.readText){navigator.clipboard.readText().then(paste).catch(function(){try{document.execCommand('paste');}catch(err){}});}else{try{document.execCommand('paste');}catch(err){}}});}}cm=document.createElement('div');cm.style.cssText='position:fixed;z-index:2147483647;min-width:190px;padding:5px;background:#1d1f26;color:#e8e8f2;border:1px solid rgba(255,255,255,0.12);border-radius:9px;box-shadow:0 10px 32px rgba(0,0,0,0.5);font:13px system-ui,sans-serif;';items.forEach(function(it){var b=document.createElement('div');b.textContent=it.label;b.style.cssText='padding:6px 11px;border-radius:6px;cursor:pointer;white-space:nowrap;';b.addEventListener('mouseenter',function(){b.style.background='rgba(167,139,250,0.25)';});b.addEventListener('mouseleave',function(){b.style.background='transparent';});b.addEventListener('click',function(ev){ev.stopPropagation();cmClose();it.fn();});cm.appendChild(b);});document.body.appendChild(cm);var x=e.clientX,y=e.clientY;var mw=cm.offsetWidth,mh=cm.offsetHeight;if(x+mw>window.innerWidth-6)x=Math.max(6,window.innerWidth-mw-6);if(y+mh>window.innerHeight-6)y=Math.max(6,window.innerHeight-mh-6);cm.style.left=x+'px';cm.style.top=y+'px';},true);}catch(err){}")
  .with_initialization_script(init).with_url(&url);
             if js_off {
                 builder = builder.with_javascript_disabled();
@@ -1028,6 +1041,9 @@ impl Browser {
         self.translate = d["translate"].as_bool().unwrap_or(self.translate);
         if let Some(lang) = d["translateLang"].as_str() {
             self.translate_lang = lang.to_owned();
+        }
+        if let Some(eng) = d["engine"].as_str() {
+            self.engine = eng.to_owned();
         }
         if let Some(mode) = d["cookies"].as_str() {
             self.cookies_mode = mode.to_owned();
@@ -1143,6 +1159,12 @@ impl Browser {
             }
             "back" => {
                 self.go_back();
+            }
+            "search_new_tab" => {
+                // Контекстное меню страницы: новая соседняя вкладка с
+                // поиском выделенного текста в движке по умолчанию.
+                let url = search_url(&self.engine.clone(), text);
+                self.receive("search_new_tab", json!(url));
             }
             "open_here" => {
                 // Гарантированная загрузка перехваченного target=_blank /

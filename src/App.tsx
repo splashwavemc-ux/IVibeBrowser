@@ -694,6 +694,15 @@ export default function App() {
         pending.get(d[0])?.(d[1]);
         pending.delete(d[0]);
       } else if (k === "popup") tab({ ...fresh(), url: d });
+      else if (k === "search_new_tab") {
+        // Контекстное меню страницы: новая вкладка с поиском — сразу
+        // после текущей (соседняя), а не в конец списка.
+        const t = { ...fresh(), url: typeof d === "string" ? d : "" };
+        const tabs = [...p.tabs];
+        tabs.splice(p.active + 1, 0, t);
+        update({ tabs, active: p.active + 1 });
+        open(-1);
+      }
       else if (k === "download") {
         const key: string = Array.isArray(d) ? d[0] : d.path;
         if (!key || removedDownloads.current.has(key)) return;
