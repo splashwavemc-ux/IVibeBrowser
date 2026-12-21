@@ -1,0 +1,29 @@
+use anyhow::Result;
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Source, buffer::SamplesBuffer};
+use std::{io::Cursor, time::Duration};
+pub struct Audio {
+    _stream: OutputStream,
+    out: OutputStreamHandle,
+    source: SamplesBuffer<f32>,
+}
+impl Audio {
+    pub fn load(bytes: Vec<u8>) -> Result<Self> {
+        let d = Decoder::new(Cursor::new(bytes))?;
+        let source = SamplesBuffer::new(
+            d.channels(),
+            d.sample_rate(),
+            d.take_duration(Duration::from_secs(2))
+                .convert_samples::<f32>()
+                .collect::<Vec<_>>(),
+        );
+        let (_stream, out) = OutputStream::try_default()?;
+        Ok(Self {
+            _stream,
+            out,
+            source,
+        })
+    }
+    pub fn play(&self) {
+        let _ = self.out.play_raw(self.source.clone());
+    }
+}
