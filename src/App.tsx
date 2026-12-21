@@ -325,6 +325,11 @@ export default function App() {
     bar = useRef<HTMLInputElement>(null),
     returnTo = useRef<{ panel: number; active: number } | null>(null),
     removedDownloads = useRef<Set<string>>(new Set()),
+    dragFrom = useRef<number | null>(null),
+    [dragging, setDragging] = useState<number | null>(null),
+    [dragOver, setDragOver] = useState<{ index: number; before: boolean } | null>(
+      null,
+    ),
     current = p.tabs[p.active],
     url = current.url,
     open = (i: number) => {
@@ -371,6 +376,51 @@ export default function App() {
   function tab(t = fresh()) {
     update({ tabs: [...p.tabs, t], active: p.tabs.length });
     open(-1);
+  }
+  // Перестановка вкладки drag-and-drop: to — индекс в конечном списке.
+  // Активная вкладка сохраняется по ID и не переключается случайно;
+  // порядок тут же уходит в Rust (reorder_tabs) и в сессию (save-эффект).
+  function dropTab(from: number, to: number) {
+    if (
+      from === to ||
+      from < 0 ||
+      to < 0 ||
+      to > p.tabs.length - 1 ||
+      from > p.tabs.length - 1
+    )
+      return;
+    const tabs = [...p.tabs];
+    const [moved] = tabs.splice(from, 1);
+    tabs.splice(to, 0, moved);
+    const activeId = p.tabs[p.active]?.id;
+    update({
+      tabs,
+      active: Math.max(0, tabs.findIndex((t) => t.id === activeId)),
+    });
+    if (native)
+      send("reorder_tabs", {
+        from_index: from,
+        to_index: to,
+        ids: tabs.map((t) => t.id),
+      });
+  }
+  function dragTarget(e: React.DragEvent<HTMLElement>, i: number) {
+    const r = e.currentTarget.getBoundingClientRect();
+    return { index: i, before: e.clientX < r.left + r.width / 2 };
+  }
+  function finishDrop(e: React.DragEvent<HTMLElement>, i: number) {
+    const from = dragFrom.current;
+    if (from === null) return;
+    e.preventDefault();
+    if (i === from) return;
+    const { before } = dragTarget(e, i);
+    const to = before ? (i > from ? i - 1 : i) : i > from ? i : i + 1;
+    dropTab(from, to);
+  }
+  function endDrag() {
+    dragFrom.current = null;
+    setDragging(null);
+    setDragOver(null);
   }
   function close(i: number) {
     store([p.tabs[i], ...closed]);
@@ -602,6 +652,25 @@ export default function App() {
           update({
             tabs: p.tabs.map((t) => (t.id === d[0] ? { ...t, url: d[1] } : t)),
           });
+      } else if (k === "tabs_reordered") {
+        // Rust подтвердил порядок после reorder_tabs; применяем, только
+        // если локальный порядок не совпал (обычно фронт уже применил сам).
+        const order: string[] = Array.isArray(d) ? d : [];
+        const byId = new Map(p.tabs.map((t) => [t.id, t]));
+        if (
+          order.length === p.tabs.length &&
+          order.every((id) => byId.has(id)) &&
+          order.some((id, j) => id !== p.tabs[j].id)
+        ) {
+          const tabs = order.map(
+            (id) => byId.get(id) as (typeof p.tabs)[number],
+          );
+          const activeId = p.tabs[p.active]?.id;
+          update({
+            tabs,
+            active: Math.max(0, tabs.findIndex((t) => t.id === activeId)),
+          });
+        }
       } else if (k === "info") info(d);
       else if (k === "key") key(d);
       else if (k === "history_add")
@@ -714,6 +783,16 @@ export default function App() {
       <header>
         <div
           className="tabs"
+          onDragOver={(e) => {
+            if (dragFrom.current === null) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+          }}
+          onDrop={() => {
+            // Сброс мимо вкладок (пустая область панели) — в самый конец.
+            if (dragFrom.current !== null)
+              dropTab(dragFrom.current, p.tabs.length - 1);
+          }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) send("drag");
           }}
@@ -725,13 +804,78 @@ export default function App() {
             {logo(p.logo)}
             {p.brand}
           </button>
-          {p.tabs.map((t, i) => (
+          {p.tabs.map((t, i) => {
+            // Плавный сдвиг соседей к точке вставки во время перетаскивания.
+            const slot =
+              dragging !== null && dragOver
+                ? dragOver.before
+                  ? dragOver.index
+                  : dragOver.index + 1
+                : null;
+            const shift =
+              slot === null || dragging === null || dragging === dragOver?.index
+                ? 0
+                : dragging < slot && i > dragging && i < slot
+                  ? -1
+                  : dragging >= slot && i >= slot && i < dragging
+                    ? 1
+                    : 0;
+            return (
             <div
               key={t.id}
+              draggable
+              onDragStart={(e) => {
+                // Клик по крестику × не должен запускать перетаскивание.
+                if (
+                  (e.target as HTMLElement).closest(".tab>button:last-child")
+                ) {
+                  e.preventDefault();
+                  return;
+                }
+                dragFrom.current = i;
+                setDragging(i);
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", t.id);
+              }}
+              onDragOver={(e) => {
+                if (dragFrom.current === null) return;
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = "move";
+                const hit = dragTarget(e, i);
+                setDragOver((o) =>
+                  o && o.index === hit.index && o.before === hit.before ? o : hit,
+                );
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node))
+                  setDragOver(null);
+              }}
+              onDrop={(e) => {
+                e.stopPropagation();
+                finishDrop(e, i);
+              }}
+              onDragEnd={endDrag}
+              style={
+                shift
+                  ? {
+                      transform:
+                        shift < 0
+                          ? "translateX(calc(-100% - 5px))"
+                          : "translateX(calc(100% + 5px))",
+                    }
+                  : undefined
+              }
               className={
                 "tab " +
                 (i === p.active ? "active " : "") +
-                (priv || t.inc ? "inc" : "")
+                (priv || t.inc ? "inc " : "") +
+                (dragging === i ? "dragging " : "") +
+                (dragOver?.index === i
+                  ? dragOver.before
+                    ? "drop-before"
+                    : "drop-after"
+                  : "")
               }
             >
               <button onClick={() => update({ active: i })}>
@@ -749,7 +893,8 @@ export default function App() {
               </button>
               {btn("Закрыть вкладку", <I.X />, () => close(i))}
             </div>
-          ))}
+            );
+          })}
           {btn("Новая вкладка", <I.Plus />, () => tab())}
           <div className="windows">
             {btn("Свернуть", <I.Minus />, () =>

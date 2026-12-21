@@ -154,6 +154,9 @@ pub struct Browser {
     sound_src: String,
     logo: String,
     jobs: HashMap<String, tokio::sync::watch::Sender<bool>>,
+    /// Порядок вкладок по версии фронта (для reorder_tabs): обновляется
+    /// из каждого view payload; активная вкладка при этом — по ID (current).
+    tab_ids: Vec<String>,
     menu_open: bool,
     pub is_modal_open: bool,
 }
@@ -241,6 +244,7 @@ impl Browser {
             sound_src: String::new(),
             logo: String::new(),
             jobs: HashMap::new(),
+            tab_ids: Vec::new(),
             menu_open: false,
             is_modal_open: false,
         };
@@ -349,6 +353,7 @@ impl Browser {
         self.top = s.top;
         self.menu_open = s.menu_open;
         self.timeout = Duration::from_secs(s.timer.saturating_mul(60));
+        self.tab_ids = s.ids.clone();
         if self.current != s.id {
             // Переключение вкладок сбрасывает модальное состояние;
             // видимостью всех страниц рулит update_layout().
@@ -538,6 +543,30 @@ impl Browser {
             "set_modal" => {
                 self.is_modal_open = d.as_bool().unwrap_or(false);
                 self.update_layout();
+            }
+            "reorder_tabs" => {
+                // Перестановка вкладок drag-and-drop. Фронт уже применил порядок
+                // локально; здесь фиксируем тот же в self.tab_ids — по готовому
+                // списку ids, либо индексами с проверкой границ. Активная
+                // вкладка хранится по ID (self.current) и не переключается.
+                let ids: Option<Vec<String>> = d["ids"].as_array().map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                });
+                if let Some(ids) = ids.filter(|v| !v.is_empty()) {
+                    self.tab_ids = ids;
+                } else if let (Some(from), Some(to)) = (
+                    d["from_index"].as_u64().map(|n| n as usize),
+                    d["to_index"].as_u64().map(|n| n as usize),
+                ) {
+                    if from < self.tab_ids.len() && to < self.tab_ids.len() {
+                        let tab = self.tab_ids.remove(from);
+                        self.tab_ids.insert(to, tab);
+                    }
+                }
+                self.receive("tabs_reordered", json!(self.tab_ids));
             }
             "save" => self.save(d, db)?,
             "history_add" => {

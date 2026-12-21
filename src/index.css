@@ -136,6 +136,32 @@ footer {
   padding: 0 6px 0 13px;
   border-radius: 11px 11px 0 0;
   font-size: 13px;
+  position: relative;
+  transition:
+    transform 0.18s ease,
+    opacity 0.15s;
+  user-select: none;
+}
+.tab.dragging {
+  opacity: 0.45;
+}
+.tab.drop-before::before,
+.tab.drop-after::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  z-index: 2;
+  pointer-events: none;
+}
+.tab.drop-before::before {
+  left: -4px;
+}
+.tab.drop-after::after {
+  right: -4px;
 }
 .tab.active {
   background: var(--bar);
