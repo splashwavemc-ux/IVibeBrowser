@@ -851,11 +851,16 @@ impl Browser {
             if let Some(p) = self.pages.get_mut(&self.current) {
                 p.view.load_url(&u)?;
                 p.loading = Some((u, Instant::now()));
+                let _ = p.view.focus();
             }
             return Ok(());
         }
         match self.pages.get(&self.current) {
-            Some(p) => p.view.reload()?,
+            Some(p) => {
+                p.view.reload()?;
+                // Фокус странице: первый клик после перезагрузки — сразу по делу.
+                let _ = p.view.focus();
+            }
             None => self.ui.reload()?,
         }
         Ok(())
@@ -925,6 +930,10 @@ impl Browser {
                 p.view.load_url(&url)?;
                 p.url = url.clone();
                 p.loading = Some((url.clone(), Instant::now()));
+                // Сразу после load_url отдаём фокус вкладке: сейчас фокус
+                // в UI (адресная строка), без этого первый клик по
+                // результатам поиска уходит на активацию WebView2.
+                let _ = p.view.focus();
             }
         } else {
             let id = self.window.id();
@@ -968,6 +977,14 @@ impl Browser {
         }
         if let Some(p) = self.pages.get(&self.current) {
             p.view.zoom(s.zoom / 100.)?;
+        }
+        if self.view_mode == ViewMode::WebTab {
+            // Фокус — вкладке: после навигации/смены вкладки/открытия
+            // попапа первый клик по странице полноценный, а панель
+            // (InternalPage/SideMenu) фокус не перехватывает.
+            if let Some(p) = self.pages.get(&self.current) {
+                let _ = p.view.focus();
+            }
         }
         // Финальную видимость/геометрию подтверждает update_layout()
         // по ViewMode; боковая панель (SideMenu) учтена там же.
