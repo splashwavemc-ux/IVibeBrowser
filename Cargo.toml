@@ -30,15 +30,15 @@ anyhow = "1"
 [build-dependencies]
 winres = "0.1"
 
+[target.'cfg(windows)'.dependencies]
+# Только чтобы достать HWND окна (tao 0.34, rwh 0.6) и послать WM_SETICON.
+raw-window-handle = { version = "0.6", features = ["std"] }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
-
-[package.metadata.winres]
-ProductName = "SplashWaveMC - Браузер"
-FileDescription = "SplashWaveMC - Браузер"
 
 [package.metadata.bundle]
 name = "SplashWaveMC"

@@ -182,6 +182,59 @@ fn bounds(win: &Window, top: u32, menu_open: bool) -> Rect {
         size: LogicalSize::new(width.max(1), s.height.saturating_sub(top).max(1)).into(),
     }
 }
+/// Гарантированная иконка главного окна в Диспетчере задач/на панели задач:
+/// грузим группу иконок ID 1 из ресурсов самого .exe (её вшивает build.rs)
+/// и ставим окну через WM_SETICON — ICON_SMALL 16x16 и ICON_BIG 32x32.
+/// Дополняет with_window_icon: тот задаёт иконку окну tao, а WM_SETICON —
+/// ту же картинку напрямую окну Win32 из ресурсной секции.
+#[cfg(target_os = "windows")]
+fn apply_win32_icon(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::c_void;
+
+    unsafe extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn LoadImageW(
+            inst: *mut c_void,
+            name: *const u16,
+            typ: u32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> *mut c_void;
+        fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+    }
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const IMAGE_ICON: u32 = 1;
+    const LR_SHARED: u32 = 0x8000;
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as *mut c_void;
+    unsafe {
+        let inst = GetModuleHandleW(std::ptr::null());
+        if inst.is_null() || hwnd.is_null() {
+            return;
+        }
+        // MAKEINTRESOURCE(1): главная группа иконок .exe.
+        let res = 1usize as *const u16;
+        for (kind, size) in [(ICON_SMALL, 16), (ICON_BIG, 32)] {
+            let icon = LoadImageW(inst, res, IMAGE_ICON, size, size, LR_SHARED);
+            if !icon.is_null() {
+                let _ = SendMessageW(hwnd, WM_SETICON, kind, icon as isize);
+            }
+        }
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn apply_win32_icon(_window: &Window) {}
+
 fn decode(src: &str) -> Result<Vec<u8>> {
     Ok(STANDARD.decode(src.split_once(',').map(|p| p.1).unwrap_or(src))?)
 }
@@ -200,6 +253,7 @@ impl Browser {
             .with_min_inner_size(LogicalSize::new(580., 460.))
             .with_decorations(false)
             .build(target)?;
+        apply_win32_icon(&window);
         let mut state: Value = if private {
             json!({})
         } else {

@@ -5,17 +5,21 @@ use std::{env, path::Path, process::Command};
 // Нужен Windows SDK (rc.exe) либо MinGW windres, см. assets/README.md.
 fn embed_windows_icon() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
-    if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "windows" {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    if !Path::new("assets/icon.ico").exists() {
-        println!("cargo:warning=assets/icon.ico not found — .exe will be built without an icon");
-        return;
-    }
+    // Иконка обязательна: без неё Диспетчер задач покажет стандартную
+    // системную иконку. Падаем сразу и громко, если файл потерялся.
+    assert!(
+        Path::new("assets/icon.ico").exists(),
+        "assets/icon.ico not found — иконка обязательна (Диспетчер задач без неё покажет системную)"
+    );
     let mut res = winres::WindowsResource::new();
-    res.set_icon("assets/icon.ico")
-        .set("ProductName", "SplashWaveMC - Браузер")
+    // Группа иконок с ID "1" — главная: именно её (первую, с наименьшим ID)
+    // читают Диспетчер задач и Проводник из ресурсов .exe.
+    res.set_icon_with_id("assets/icon.ico", "1")
         .set("FileDescription", "SplashWaveMC - Браузер")
+        .set("ProductName", "SplashWaveMC - Браузер")
         .set("InternalName", "SplashWaveMC.exe")
         .set("OriginalFilename", "SplashWaveMC.exe");
     res.compile().expect(
