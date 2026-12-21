@@ -364,10 +364,14 @@ export default function App() {
     [awake, status] = useState<string[]>([]),
     [confirmHist, setConfirmHist] = useState(false),
     [profName, setProfName] = useState(""),
-    [avatarDraft, setAvatarDraft] = useState("");
+    [avatarDraft, setAvatarDraft] = useState(""),
+    [loadOn, setLoadOn] = useState(false),
+    [loadFade, setLoadFade] = useState(false);
   const audio = useRef<HTMLAudioElement | null>(null),
     timer = useRef(0),
     bar = useRef<HTMLInputElement>(null),
+    loadTimer = useRef(0),
+    loadFadeTimer = useRef(0),
     removedDownloads = useRef<Set<string>>(new Set()),
     dragFrom = useRef<number | null>(null),
     [dragging, setDragging] = useState<number | null>(null),
@@ -404,6 +408,25 @@ export default function App() {
     else if (panel === 14) open(20);
     else if ([13, 18, 21, 22, 23].includes(panel)) open(14);
     else open(-1);
+  }
+  // Оверлей загрузки вместо тёмного экрана инициализации WebView:
+  // показывается мгновенно при старте навигации, плавно гаснет на
+  // Finished (нота location), страховочно — через 10 секунд.
+  function showLoading() {
+    clearTimeout(loadFadeTimer.current);
+    setLoadOn(true);
+    requestAnimationFrame(() => setLoadFade(true));
+    clearTimeout(loadTimer.current);
+    loadTimer.current = window.setTimeout(() => {
+      hideLoading();
+      if (native) send("reveal_page");
+    }, 10000);
+  }
+  function hideLoading() {
+    clearTimeout(loadTimer.current);
+    setLoadFade(false);
+    clearTimeout(loadFadeTimer.current);
+    loadFadeTimer.current = window.setTimeout(() => setLoadOn(false), 280);
   }
   const info = (s: string) => {
     notify(s);
@@ -526,6 +549,7 @@ export default function App() {
       // Адрес совпадает с уже открытым: перезагружаем, а не «теряем» переход
       // (раньше состояние не менялось и эффект навигации не срабатывал).
       recordVisit(dest);
+      showLoading();
       if (native) send("reload");
       else {
         window.open(dest, "_blank", "noopener,noreferrer");
@@ -550,6 +574,7 @@ export default function App() {
             ? current.next.slice(1)
             : [],
     };
+    if (dest.startsWith("http")) showLoading();
     update({ tabs: p.tabs.map((x) => (x === current ? t : x)) });
   }
   function full() {
@@ -688,6 +713,10 @@ export default function App() {
         update({ bgimg: d?.bgimg || "", video: d?.video || "" });
       } else if (k === "download_dir") {
         update({ downloadDir: d });
+      } else if (k === "nav_start") {
+        // Rust: вкладка начала загрузку и временно спрятана — оверлей
+        // загрузки вместо тёмного фона инициализации WebView.
+        if (Array.isArray(d) && d[0] === current.id) showLoading();
       } else if (k === "location") {
         // Локальные страницы (заглушка таймаута Rust, about:blank) адрес
         // вкладки не меняют: не уходим по ним в поиск по кругу.
@@ -699,10 +728,15 @@ export default function App() {
         )
           return;
         if (d[0] === current.id && url && url !== d[1]) go(d[1]);
-        else if (d[0] !== current.id)
-          update({
-            tabs: p.tabs.map((t) => (t.id === d[0] ? { ...t, url: d[1] } : t)),
-          });
+        else {
+          // Finished для текущей вкладки — гасим оверлей загрузки
+          // (редирект выше сам перезапускает его через go()).
+          if (d[0] === current.id) hideLoading();
+          if (d[0] !== current.id)
+            update({
+              tabs: p.tabs.map((t) => (t.id === d[0] ? { ...t, url: d[1] } : t)),
+            });
+        }
       } else if (k === "view_mode") {
         // Rust — источник истины по режиму экрана: применяем его панель,
         // только если она другая. Тот же раздел по имени = та же
@@ -1020,9 +1054,12 @@ export default function App() {
           >
             <I.ArrowRight />
           </button>
-          {btn("Обновить", <I.RotateCw />, () =>
-            url ? send("reload") : location.reload(),
-          )}
+          {btn("Обновить", <I.RotateCw />, () => {
+            if (url) {
+              showLoading();
+              send("reload");
+            } else location.reload();
+          })}
           {btn("Домой", <I.House />, () => (url ? go("", 2) : search("")))}
           <div className="address">
             {btn("Параметры сайта", <I.SlidersHorizontal />, () => open(21))}
@@ -1252,6 +1289,18 @@ export default function App() {
           </>
         )}
       </main>
+      {loadOn && (
+        <div
+          className={"loader-overlay" + (loadFade ? " on" : "")}
+          style={{ top: p.bar ? 126 : 92 }}
+        >
+          <div className="loader-prog">
+            <i />
+          </div>
+          <div className="loader-ring" />
+          <div className="loader-text">Загрузка...</div>
+        </div>
+      )}
       {panel >= 0 && (
         <div
           className={"overlay " + (panel === 20 ? "menu" : "internal")}

@@ -794,6 +794,83 @@ output {
   place-items: center;
   height: 100vh;
 }
+/* Оверлей загрузки вместо тёмного экрана инициализации WebView:
+   только transform/opacity — плавная GPU-анимация без нагрузки на CPU. */
+.loader-overlay {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: var(--bar);
+  opacity: 0;
+  transition: opacity 0.28s ease;
+  pointer-events: none;
+}
+.loader-overlay.on {
+  opacity: 1;
+}
+.loader-prog {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  overflow: hidden;
+}
+.loader-prog i {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, #a78bfa, #22d3ee, transparent);
+  animation: sw-load-slide 1.15s ease-in-out infinite;
+}
+@keyframes sw-load-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+.loader-ring {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 3px solid rgba(167, 139, 250, 0.22);
+  border-top-color: #a78bfa;
+  border-right-color: #22d3ee;
+  animation: sw-load-spin 0.9s linear infinite;
+  filter: drop-shadow(0 0 8px rgba(167, 139, 250, 0.55));
+}
+@keyframes sw-load-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.loader-text {
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  color: var(--text);
+  animation: sw-load-pulse 1.6s ease-in-out infinite;
+}
+@keyframes sw-load-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
 @media (max-width: 730px) {
   .windows,
   .toolbar > button:nth-child(2),

@@ -577,7 +577,9 @@ impl Browser {
         };
         for (id, p) in self.pages.iter_mut() {
             let is_current = id == &self.current;
-            let _ = p.view.set_visible(is_current);
+            // Идёт загрузка — вкладку не показываем: вместо тёмного
+            // фона WebView фронт держит плавный оверлей загрузки.
+            let _ = p.view.set_visible(is_current && p.loading.is_none());
             if is_current {
                 let _ = p.view.set_bounds(bounds(&self.window, self.top, shrink));
             }
@@ -714,12 +716,27 @@ impl Browser {
                 return;
             }
             let (key, url) = (key.to_owned(), url.to_owned());
-            let known = self.pages.get_mut(&key).map(|p| {
-                p.loading = Some((url.clone(), Instant::now()));
-                true
-            }).unwrap_or(false);
+            let is_current = key == self.current;
+            let known = self
+                .pages
+                .get_mut(&key)
+                .map(|p| {
+                    p.loading = Some((url.clone(), Instant::now()));
+                    if is_current {
+                        // Пока грузится — вкладку прячем: поверх тёмного
+                        // фона UI-webview фронт крутит оверлей загрузки.
+                        let _ = p.view.set_visible(false);
+                    }
+                    true
+                })
+                .unwrap_or(false);
             if known {
                 self.arm_nav_timeout(&key, &url);
+                // Нота фронту: показать оверлей загрузки для этой вкладки.
+                let _ = self.ui.evaluate_script(&format!(
+                    "window.eventSplashWaveMC?.({},{d})",
+                    json!("nav_start")
+                ));
             }
             return;
         }
@@ -755,6 +772,11 @@ impl Browser {
             };
             if local || page.loading.as_ref().map(|(u, _)| u == url).unwrap_or(false) {
                 page.loading = None;
+            }
+            if page.loading.is_none() && key == self.current {
+                // Загрузка завершена (или это локальная заглушка) —
+                // показываем вкладку поверх оверлея загрузки.
+                let _ = page.view.set_visible(true);
             }
             if local {
                 return;
@@ -1078,6 +1100,14 @@ impl Browser {
             }
             "back" => {
                 self.go_back();
+            }
+            "reveal_page" => {
+                // Страховочный показ вкладки: фронт не дождался Finished
+                // за 10 секунд и убрал оверлей — тёмный экран не должен
+                // остаться висеть поверх недогруженной страницы.
+                if let Some(p) = self.pages.get(&self.current) {
+                    let _ = p.view.set_visible(true);
+                }
             }
             "reset_background" => {
                 // Сброс фона стартовой страницы: затираем пути/ссылки
