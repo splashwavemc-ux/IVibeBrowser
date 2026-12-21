@@ -240,11 +240,12 @@ fn translate_script(lang: &str) -> String {
 fn attach_permissions(view: &WebView, perms: Arc<Mutex<PermState>>) {
     // Типы WebView2 — из webview2-com (как у самого wry), windows — только PWSTR.
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        PermissionRequestedEventHandler, COREWEBVIEW2_PERMISSION_KIND,
-        COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
-        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
-        COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        COREWEBVIEW2_PERMISSION_STATE_DENY,
     };
+    use webview2_com::PermissionRequestedEventHandler;
     use wry::WebViewExtWindows;
     let wv = view.webview();
     let _ = unsafe {
