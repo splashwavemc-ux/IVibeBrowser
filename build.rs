@@ -33,6 +33,7 @@ fn main() {
         "index.html",
         "src/main.tsx",
         "public/dusk.jpg",
+        "public/logo.png",
     ] {
         println!("cargo:rerun-if-changed={file}");
     }

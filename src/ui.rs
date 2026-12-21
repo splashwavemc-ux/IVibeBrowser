@@ -22,6 +22,7 @@ pub fn create(
  let (status,mime,body):(u16,_,&'static [u8])=match request.uri().path(){
  "/"|"/index.html"=>(200,"text/html; charset=utf-8",include_bytes!(concat!(env!("OUT_DIR"),"/index.html"))),
  "/dusk.jpg"=>(200,"image/jpeg",include_bytes!("../public/dusk.jpg")),
+ "/logo.png"=>(200,"image/png",include_bytes!("../public/logo.png")),
  _=>(404,"text/plain",b"Not found")};
  Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; media-src data: https: http:; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'").body(Cow::Borrowed(body)).unwrap()
  }).with_initialization_script(init).with_ipc_handler(move|r|{

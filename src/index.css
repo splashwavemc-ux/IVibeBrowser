@@ -124,6 +124,10 @@ footer {
   width: 27px;
   height: 27px;
   object-fit: contain;
+  flex: none;
+}
+.logo.default {
+  border-radius: 50%;
 }
 .tab {
   width: 230px;

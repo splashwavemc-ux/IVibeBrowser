@@ -172,25 +172,9 @@ const initial = {
 };
 function logo(src: string) {
   return src ? (
-    <img className="logo" src={src} />
+    <img className="logo" src={src} alt="" />
   ) : (
-    <svg
-      width="29"
-      height="29"
-      viewBox="0 0 32 32"
-      fill="none"
-      stroke="#b599ff"
-    >
-      <circle cx="16" cy="16" r="10" strokeWidth="4" />
-      <ellipse
-        cx="16"
-        cy="16"
-        rx="17"
-        ry="5"
-        transform="rotate(-37 16 16)"
-        strokeWidth="2"
-      />
-    </svg>
+    <img className="logo default" src="/logo.png" alt="" />
   );
 }
 function btn(title: string, icon: ReactNode, fn: () => void, cls = "") {
