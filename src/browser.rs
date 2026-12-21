@@ -31,8 +31,10 @@ struct View {
     zoom: f64,
     #[serde(default)]
     inc: bool,
+    /// Панель UI: -1 — нет, 20 — боковое меню ☰, иначе номер раздела.
+    /// Из неё Rust выводит единственный ViewMode (см. from_panel).
     #[serde(default)]
-    menu_open: bool,
+    panel: Option<i32>,
     #[serde(default)]
     engine: String,
 }
@@ -139,6 +141,67 @@ fn error_page(url: &str) -> String {
     ERROR_PAGE_TEMPLATE.replace("__URL__", &esc)
 }
 
+/// Единый режим экрана. Три состояния взаимоисключающие: SideMenu и
+/// InternalPage не могут быть активны одновременно ни на миг.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewMode {
+    /// Обычный режим: видна активная вкладка (или стартовая Speed Dial).
+    WebTab,
+    /// Открыта только боковая панель ☰ справа, сайт виден слева (ужат на 300px).
+    SideMenu,
+    /// Открыт конкретный раздел (settings/history/...); webview вкладки скрыт.
+    InternalPage(String),
+}
+fn page_name(panel: i32) -> &'static str {
+    match panel {
+        3 => "bookmarks",
+        4 => "history",
+        5 => "downloads",
+        6 => "passwords",
+        7 => "clear_data",
+        8 => "extensions",
+        9 => "zoom",
+        10 => "share",
+        11 => "find",
+        12 => "tasks",
+        13 => "customization",
+        14 => "settings",
+        15 => "about",
+        17 => "add_site",
+        18 => "profile",
+        19 => "search",
+        _ => "settings",
+    }
+}
+impl ViewMode {
+    fn from_panel(panel: i32) -> Self {
+        match panel {
+            20 => ViewMode::SideMenu,
+            -1 | 0 => ViewMode::WebTab,
+            n => ViewMode::InternalPage(page_name(n).into()),
+        }
+    }
+    fn from_json(d: &Value) -> Self {
+        if let Some(s) = d.as_str() {
+            return if s == "side" {
+                ViewMode::SideMenu
+            } else {
+                ViewMode::WebTab
+            };
+        }
+        if let Some(a) = d.as_array() {
+            if a.first().and_then(Value::as_str) == Some("internal") {
+                let page = a.get(1).and_then(Value::as_str).unwrap_or("settings");
+                return ViewMode::InternalPage(page.to_owned());
+            }
+        }
+        ViewMode::WebTab
+    }
+    fn is_internal(&self) -> bool {
+        matches!(self, ViewMode::InternalPage(_))
+    }
+}
+
 pub struct Browser {
     pages: HashMap<String, Page>,
     ui: WebView,
@@ -157,8 +220,8 @@ pub struct Browser {
     /// Порядок вкладок по версии фронта (для reorder_tabs): обновляется
     /// из каждого view payload; активная вкладка при этом — по ID (current).
     tab_ids: Vec<String>,
-    menu_open: bool,
-    pub is_modal_open: bool,
+    /// Единственный источник истины о режиме экрана (взаимоисключающе).
+    pub view_mode: ViewMode,
 }
 const DEFAULT_ICON: &[u8] = include_bytes!("../assets/icon.ico");
 fn default_icon() -> Option<Icon> {
@@ -170,9 +233,9 @@ fn default_icon() -> Option<Icon> {
     Icon::from_rgba(img.into_raw(), width, height).ok()
 }
 const MENU_WIDTH: f64 = 300.;
-fn bounds(win: &Window, top: u32, menu_open: bool) -> Rect {
+fn bounds(win: &Window, top: u32, side_menu: bool) -> Rect {
     let s = win.inner_size().to_logical::<u32>(win.scale_factor());
-    let width = if menu_open {
+    let width = if side_menu {
         s.width.saturating_sub(MENU_WIDTH as u32)
     } else {
         s.width
@@ -299,30 +362,63 @@ impl Browser {
             logo: String::new(),
             jobs: HashMap::new(),
             tab_ids: Vec::new(),
-            menu_open: false,
-            is_modal_open: false,
+            view_mode: ViewMode::WebTab,
         };
         b.update_layout();
         Ok(b)
     }
-    // set_visible(false) живёт только здесь; is_modal_open — единственный
-    // источник истины. Единственное исключение — явный set_visible(true)
-    // в начале навигации в view(): перед load_url страница гарантированно
-    // поднимается на передний план, после чего update_layout() здесь
-    // повторно подтверждает видимость и геометрию.
+    // Видимость и геометрия вкладок — исключительно по ViewMode:
+    // WebTab — текущая видна на полную ширину; SideMenu — видна, ужата
+    // на 300px справа под панель ☰; InternalPage — скрыта (поверх неё
+    // внутренний раздел в UI). set_visible(false) живёт только здесь;
+    // исключение — явный set_visible(true) в начале навигации в view().
     pub fn update_layout(&mut self) {
         let _ = self.ui.set_bounds(bounds(&self.window, 0, false));
+        let internal = self.view_mode.is_internal();
+        let side = self.view_mode == ViewMode::SideMenu;
         for (id, p) in self.pages.iter_mut() {
             let is_current = id == &self.current;
-            let _ = p.view.set_visible(is_current && !self.is_modal_open);
+            let _ = p.view.set_visible(is_current && !internal);
             if is_current {
-                let _ = p.view.set_bounds(bounds(
-                    &self.window,
-                    self.top,
-                    self.menu_open && !self.is_modal_open,
-                ));
+                let _ = p.view.set_bounds(bounds(&self.window, self.top, side));
             }
         }
+    }
+    /// Единственная точка смены режима экрана: запоминает новый
+    /// взаимоисключающий ViewMode и сразу синхронизирует webview и JS.
+    pub fn set_view_mode(&mut self, mode: ViewMode) {
+        let changed = self.view_mode != mode;
+        self.view_mode = mode;
+        if changed {
+            self.sync_ui_state();
+        } else {
+            self.update_layout();
+        }
+    }
+    /// Кнопка ☰: SideMenu -> WebTab; из любого другого режима
+    /// (в т.ч. InternalPage) -> SideMenu.
+    pub fn toggle_side_menu(&mut self) {
+        let next = if self.view_mode == ViewMode::SideMenu {
+            ViewMode::WebTab
+        } else {
+            ViewMode::SideMenu
+        };
+        self.set_view_mode(next);
+    }
+    /// Синхронизация после смены режима: видимость/геометрия tab_webview
+    /// строго по ViewMode (WebTab — 100% ширины и виден; SideMenu — виден,
+    /// ужат на 300px; InternalPage — скрыт) + авторитетная нота в JS,
+    /// чтобы фронт принудительно спрятал меню и показал нужный раздел.
+    pub fn sync_ui_state(&mut self) {
+        self.update_layout();
+        let payload = match &self.view_mode {
+            ViewMode::WebTab => json!("web"),
+            ViewMode::SideMenu => json!("side"),
+            ViewMode::InternalPage(page) => json!(["internal", page]),
+        };
+        let _ = self.ui.evaluate_script(&format!(
+            "window.eventSplashWaveMC?.(\"view_mode\",{payload})"
+        ));
     }
     pub fn discard(&mut self) {
         self.pages
@@ -429,13 +525,11 @@ impl Browser {
     }
     fn view(&mut self, s: View) -> Result<()> {
         self.top = s.top;
-        self.menu_open = s.menu_open;
         self.timeout = Duration::from_secs(s.timer.saturating_mul(60));
         self.tab_ids = s.ids.clone();
-        if self.current != s.id {
-            // Переключение вкладок сбрасывает модальное состояние;
-            // видимостью всех страниц рулит update_layout().
-            self.is_modal_open = false;
+        // Смена вкладки по правилу режима — всегда WebTab (ниже ещё навигация).
+        let switched = self.current != s.id;
+        if switched {
             if let Some(p) = self.pages.get_mut(&self.current) {
                 p.last = Instant::now();
             }
@@ -444,21 +538,25 @@ impl Browser {
         let url = normalize_url(&s.url, &s.engine);
         self.current = s.id.clone();
         // Настоящая навигация (новый URL или страницы ещё нет — переход
-        // со стартовой страницы на внешний сайт) железно сбрасывает
-        // модальные режимы: страница обязана подняться на передний план,
-        // иначе поверх настроек останется чёрный/пустой экран.
-        // Переключения разделов внутри настроек URL не меняют —
-        // is_modal_open там остаётся true до явного закрытия/назад.
+        // со стартовой страницы на внешний сайт): страница обязана
+        // подняться на передний план, иначе поверх настроек останется
+        // чёрный/пустой экран.
         let navigates = !url.is_empty()
             && self
                 .pages
                 .get(&self.current)
                 .map(|p| &p.url != &url)
                 .unwrap_or(true);
-        if navigates {
-            self.is_modal_open = false;
-            self.menu_open = false;
-        }
+        // Режим экрана взаимоисключающий: смена вкладки или навигация по
+        // URL -> WebTab; иначе ровно из panel фронта (20 -> SideMenu,
+        // номер раздела -> InternalPage, -1 -> WebTab). Подпанели внутри
+        // настроек остаются InternalPage — меню ☰ не открывается.
+        let mode = if switched || navigates {
+            ViewMode::WebTab
+        } else {
+            ViewMode::from_panel(s.panel.unwrap_or(-1))
+        };
+        self.set_view_mode(mode);
         if url.is_empty() {
             // Пустой адрес = стартовая страница: load_url("") запрещён,
             // показываем UI со Speed Dial и убираем страницу.
@@ -521,14 +619,14 @@ impl Browser {
             );
         }
         self.update_layout();
-        if self.is_modal_open {
+        if self.view_mode.is_internal() {
             self.ui.focus()?;
         }
         if let Some(p) = self.pages.get(&self.current) {
             p.view.zoom(s.zoom / 100.)?;
         }
-        // Видимость и геометрия страниц — только update_layout()
-        // по is_modal_open; боковая панель меню учтена там же.
+        // Финальную видимость/геометрию подтверждает update_layout()
+        // по ViewMode; боковая панель (SideMenu) учтена там же.
         Ok(())
     }
     fn save(&mut self, d: &Value, db: &Db) -> Result<()> {
@@ -618,9 +716,11 @@ impl Browser {
                 page.view.evaluate_script(&js)?;
             }
             "view" => self.view(serde_json::from_value(d.clone())?)?,
-            "set_modal" => {
-                self.is_modal_open = d.as_bool().unwrap_or(false);
-                self.update_layout();
+            "set_view_mode" => {
+                self.set_view_mode(ViewMode::from_json(d));
+            }
+            "toggle_menu" => {
+                self.toggle_side_menu();
             }
             "reorder_tabs" => {
                 // Перестановка вкладок drag-and-drop. Фронт уже применил порядок

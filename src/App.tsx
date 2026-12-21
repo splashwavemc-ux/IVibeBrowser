@@ -28,6 +28,30 @@ const engines: Record<string, string> = {
   DuckDuckGo: "https://duckduckgo.com/?q=",
   Bing: "https://www.bing.com/search?q=",
 };
+// Номер панели <-> имя раздела для единого ViewMode в Rust:
+// -1 = WebTab, 20 = SideMenu, иначе InternalPage(имя). Режимы
+// взаимоисключающие: меню и раздел одновременно существовать не могут.
+const PAGE_NAMES: Record<number, string> = {
+  3: "bookmarks",
+  4: "history",
+  5: "downloads",
+  6: "passwords",
+  7: "clear_data",
+  8: "extensions",
+  9: "zoom",
+  10: "share",
+  11: "find",
+  12: "tasks",
+  13: "customization",
+  14: "settings",
+  15: "about",
+  17: "add_site",
+  18: "profile",
+  19: "search",
+};
+const PAGE_PANELS: Record<string, number> = Object.fromEntries(
+  Object.entries(PAGE_NAMES).map(([n, s]) => [s, +n]),
+);
 const rgbPresets: [string, string[]][] = [
   ["Радуга", ["#ff5555", "#ffeeaa", "#55ffff"]],
   ["Океан", ["#22d3ee", "#3b82f6", "#818cf8"]],
@@ -340,11 +364,13 @@ export default function App() {
         setAvatarDraft(p.avatar || "");
       }
       if (i === 4) setConfirmHist(false);
-      // Явная модалка в Rust: внутренние панели — true (переключения
-      // внутри настроек шлют только true), закрытие — false.
-      // Боковое меню (20) модалку не трогает.
-      if (i === -1) send("set_modal", false);
-      else if (i !== 20) send("set_modal", true);
+      // Единый ViewMode в Rust (взаимоисключающе): -1 -> web, 20 -> side,
+      // любой раздел -> internal:<имя>. Открытие раздела полностью
+      // уничтожает SideMenu в Rust; подпанели настроек остаются
+      // InternalPage — меню не открывается и раздел не закрывается.
+      if (i === -1) send("set_view_mode", "web");
+      else if (i === 20) send("set_view_mode", "side");
+      else send("set_view_mode", ["internal", PAGE_NAMES[i] || "settings"]);
       input("");
       value("");
       show(i);
@@ -357,7 +383,10 @@ export default function App() {
         active: Math.min(Math.max(0, b.active), p.tabs.length - 1),
       });
     const target = b && b.panel >= 0 && b.panel !== 20 ? b.panel : -1;
-    send("set_modal", target !== -1);
+    send(
+      "set_view_mode",
+      target === -1 ? "web" : ["internal", PAGE_NAMES[target] || "settings"],
+    );
     show(target);
   }
   const info = (s: string) => {
@@ -515,8 +544,8 @@ export default function App() {
         .requestFullscreen()
         .catch(() => info("Полный экран запрещён в этом окне"));
   }
-  // Выбор пункта меню всегда уводит panel с 20: боковая панель
-  // закрывается (menu_open=false), открывается внутренняя страница.
+  // Выбор пункта меню всегда уводит panel с 20: Rust переводит режим
+  // в InternalPage(раздел) — SideMenu уничтожается тем же состоянием.
   function action(i: number) {
     if (!i) tab();
     else if (i === 1) {
@@ -586,7 +615,7 @@ export default function App() {
       inc: !!current.inc,
       url,
       ids: p.tabs.map((x) => x.id),
-      menu_open: panel === 20,
+      panel,
       top: p.bar ? 126 : 92,
       timer: Math.ceil(p.timer),
       script: p.script,
@@ -652,6 +681,23 @@ export default function App() {
           update({
             tabs: p.tabs.map((t) => (t.id === d[0] ? { ...t, url: d[1] } : t)),
           });
+      } else if (k === "view_mode") {
+        // Rust — источник истины по режиму экрана: применяем его панель,
+        // только если она другая. Тот же раздел по имени = та же
+        // InternalPage (подпанели настроек локальны для JS, не трогаем).
+        const samePage =
+          Array.isArray(d) &&
+          d[0] === "internal" &&
+          PAGE_NAMES[panel] === d[1];
+        if (!samePage) {
+          const target =
+            d === "side"
+              ? 20
+              : Array.isArray(d) && d[0] === "internal"
+                ? (PAGE_PANELS[d[1]] ?? -1)
+                : -1;
+          if (target !== panel) show(target);
+        }
       } else if (k === "tabs_reordered") {
         // Rust подтвердил порядок после reorder_tabs; применяем, только
         // если локальный порядок не совпал (обычно фронт уже применил сам).
@@ -966,7 +1012,11 @@ export default function App() {
             </span>
           </button>
           {btn("Меню", <I.Menu />, () =>
-            panel === 20 ? open(-1) : open(20),
+            native
+              ? send("toggle_menu")
+              : panel === 20
+                ? open(-1)
+                : open(20),
           )}
         </div>
         {p.bar && (
