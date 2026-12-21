@@ -15,9 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tao::{
-    dpi::{LogicalPosition, LogicalSize},
+    dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
     event_loop::EventLoopWindowTarget,
-    window::{Fullscreen, Icon, Window, WindowBuilder},
+    window::{Icon, Window, WindowBuilder},
 };
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
@@ -580,6 +580,12 @@ pub struct Browser {
     profile: String,
     current: String,
     top: u32,
+    /// Сохранённая геометрия окна для ручного полноэкранного режима:
+    /// (позиция, размер, было ли окно максимизировано); None = обычный режим.
+    fs_saved: Option<(PhysicalPosition<i32>, PhysicalSize<u32>, bool)>,
+    /// Момент последнего переключения полноэкранного режима (дебаунс:
+    /// одна F11 может прийти и из tao, и из JS-перехвата страницы).
+    fs_last_toggle: Option<Instant>,
     timeout: Duration,
     sound: Option<Audio>,
     sound_src: String,
@@ -779,6 +785,8 @@ impl Browser {
             profile,
             current: String::new(),
             top: 92,
+            fs_saved: None,
+            fs_last_toggle: None,
             timeout: Duration::from_secs(120),
             sound: None,
             sound_src: String::new(),
@@ -803,6 +811,50 @@ impl Browser {
     // Split Layout (без наложения поверх native webview): текущая вкладка
     // всегда видна и сужается справа ровно на ширину активной панели —
     // SideMenu на 300px, InternalPage на 440px, WebTab на всю ширину.
+    /// Ручной полноэкранный режим по геометрии монитора. Стандартный
+    /// set_fullscreen(Fullscreen::Borderless) на безрамочном окне с
+    /// WebView2 ломает пересчёт клиентской области: окно перекрывает
+    /// панель задач, но по бокам остаётся чернота и артефакты. Поэтому
+    /// сами запоминаем геометрию, ставим окно ровно на монитор и
+    /// принудительно пересчитываем layout; выход — восстанавливаем
+    /// сохранённые позицию/размер (или максимизированное состояние).
+    pub fn toggle_fullscreen(&mut self) {
+        // Дебаунс: одна и та же F11 может прилететь одновременно из tao
+        // KeyboardInput и из JS-перехвата страницы — повторно не дёргаем.
+        if let Some(t) = self.fs_last_toggle {
+            if t.elapsed() < Duration::from_millis(350) {
+                return;
+            }
+        }
+        self.fs_last_toggle = Some(Instant::now());
+        if let Some((pos, size, maximized)) = self.fs_saved.take() {
+            if maximized {
+                self.window.set_maximized(true);
+            } else {
+                self.window.set_decorations(false);
+                self.window.set_outer_position(pos);
+                self.window.set_outer_size(size);
+            }
+        } else {
+            let pos = self.window.outer_position();
+            let size = self.window.outer_size();
+            let maximized = self.window.is_maximized();
+            self.fs_saved = Some((pos, size, maximized));
+            self.window.set_decorations(false);
+            if maximized {
+                self.window.set_maximized(false);
+            }
+            if let Some(mon) = self
+                .window
+                .current_monitor()
+                .or_else(|| self.window.primary_monitor())
+            {
+                self.window.set_outer_position(mon.position());
+                self.window.set_outer_size(mon.size());
+            }
+        }
+        self.update_layout();
+    }
     pub fn update_layout(&mut self) {
         let _ = self.ui.set_bounds(bounds(&self.window, 0, 0.));
         // Split Layout: tab_webview не скрывается и не перекрывает панели UI —
@@ -1685,12 +1737,10 @@ impl Browser {
             "min" => self.window.set_minimized(true),
             "drag" => self.window.drag_window()?,
             "max" => self.window.set_maximized(!self.window.is_maximized()),
-            "full" => self.window.set_fullscreen(
-                self.window
-                    .fullscreen()
-                    .is_none()
-                    .then_some(Fullscreen::Borderless(None)),
-            ),
+            // Ручной полноэкранный режим по геометрии монитора (см.
+            // toggle_fullscreen): стандартный Borderless оставляет
+            // чёрные поля по бокам на безрамочном окне с WebView2.
+            "full" => self.toggle_fullscreen(),
             "play" => {
                 if let Some(s) = &self.sound {
                     s.play()

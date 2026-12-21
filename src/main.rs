@@ -12,8 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tao::{
-    event::{Event, WindowEvent},
+    event::{ElementState, Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    keyboard::{KeyCode, PhysicalKey},
     window::WindowId,
 };
 #[derive(Debug)]
@@ -68,6 +69,25 @@ fn main() -> Result<()> {
             } => {
                 if let Some(b) = windows.get_mut(&window_id) {
                     b.maybe_focus_hover(position.x, position.y)
+                }
+            }
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::KeyboardInput { event, .. },
+                ..
+            } => {
+                // F11 на уровне окна tao (в дополнение к JS-перехвату
+                // внутри страниц): ручной полноэкранный режим по
+                // геометрии монитора. Дебаунс внутри toggle_fullscreen
+                // спасает от двойного срабатывания, если событие
+                // прилетит и сюда, и из JS одновременно.
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && matches!(event.physical_key, PhysicalKey::Code(KeyCode::F11))
+                {
+                    if let Some(b) = windows.get_mut(&window_id) {
+                        b.toggle_fullscreen()
+                    }
                 }
             }
             Event::UserEvent(Msg::ApplyTranslate(id, key, script)) => {
