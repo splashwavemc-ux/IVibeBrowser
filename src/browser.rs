@@ -529,7 +529,7 @@ fn attach_html_fs(view: &WebView, id: String, win: WindowId, proxy: Proxy) {
                     let on = sender
                         .as_ref()
                         .and_then(|s| {
-                            let mut flag = windows::Win32::Foundation::BOOL::default();
+                            let mut flag = Default::default();
                             s.ContainsFullScreenElement(&mut flag).ok()?;
                             Some(flag.as_bool())
                         })
@@ -1736,11 +1736,12 @@ impl Browser {
             // гарантируем явно, чтобы WebView2 не остался с bounds 0x0 под UI
             // (чёрный экран). Mutex/RwLock вокруг webview в проекте нет: всё
             // живёт в потоке event loop, заимствование HashMap — не блокировка.
+            // eff_top до изменяемого заимствования self.pages (E0502).
+            // При navigate-скрытии HTML5-fullscreen хром не должен
+            // снова всплывать под видео: bounds от eff_top.
+            let top = self.eff_top();
             if let Some(p) = self.pages.get_mut(&self.current) {
                 let _ = p.view.set_visible(true);
-                // При navigate-скрытии HTML5-fullscreen хром не должен
-                // снова всплывать под видео: bounds от eff_top.
-                let top = self.eff_top();
                 let _ = p.view.set_bounds(bounds(&self.window, top, 0.));
                 p.loading = None;
             }
