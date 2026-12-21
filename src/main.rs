@@ -14,7 +14,7 @@ use std::{
 use tao::{
     event::{ElementState, Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    keyboard::{KeyCode, PhysicalKey},
+    keyboard::KeyCode,
     window::WindowId,
 };
 #[derive(Debug)]
@@ -83,7 +83,7 @@ fn main() -> Result<()> {
                 // прилетит и сюда, и из JS одновременно.
                 if event.state == ElementState::Pressed
                     && !event.repeat
-                    && matches!(event.physical_key, PhysicalKey::Code(KeyCode::F11))
+                    && matches!(event.physical_key, KeyCode::F11)
                 {
                     if let Some(b) = windows.get_mut(&window_id) {
                         b.toggle_fullscreen()

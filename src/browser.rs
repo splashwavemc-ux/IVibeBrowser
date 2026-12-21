@@ -563,8 +563,11 @@ fn attach_memory_slim(view: &WebView) {
             "*mc.yandex.ru*",
             "*google.com/pagead*",
         ] {
-            let _ =
-                wv.AddWebResourceRequestedFilter(pat, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            let pat_h = windows::core::HSTRING::from(pat);
+            let _ = wv.AddWebResourceRequestedFilter(
+                &pat_h,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            );
         }
         wv.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
@@ -593,8 +596,8 @@ fn attach_memory_slim(view: &WebView) {
                     if let Ok(resp) = env.CreateWebResourceResponse(
                         &stream,
                         403,
-                        "Forbidden",
-                        "Content-Type: text/plain\r\n",
+                        &windows::core::HSTRING::from("Forbidden"),
+                        &windows::core::HSTRING::from("Content-Type: text/plain\r\n"),
                     ) {
                         let _ = args.SetResponse(&resp);
                     }
@@ -992,11 +995,21 @@ impl Browser {
             } else {
                 self.window.set_decorations(false);
                 self.window.set_outer_position(pos);
-                self.window.set_outer_size(size);
+                self.window.set_inner_size(size);
             }
         } else {
-            let pos = self.window.outer_position();
-            let size = self.window.outer_size();
+            // tao 0.34: outer_position() возвращает Result — при ошибке
+            // откатываемся к позиции текущего монитора (без паники).
+            let pos = self.window.outer_position().unwrap_or_else(|_| {
+                self.window
+                    .current_monitor()
+                    .or_else(|| self.window.primary_monitor())
+                    .map(|m| m.position())
+                    .unwrap_or_else(|| PhysicalPosition::new(0, 0))
+            });
+            // Сохраняем именно inner_size: восстанавливать его будем
+            // через set_inner_size (set_outer_size в tao 0.34 нет).
+            let size = self.window.inner_size();
             let maximized = self.window.is_maximized();
             self.fs_saved = Some((pos, size, maximized));
             self.window.set_decorations(false);
@@ -1009,7 +1022,7 @@ impl Browser {
                 .or_else(|| self.window.primary_monitor())
             {
                 self.window.set_outer_position(mon.position());
-                self.window.set_outer_size(mon.size());
+                self.window.set_inner_size(mon.size());
             }
         }
         self.update_layout();
@@ -1954,7 +1967,7 @@ impl Browser {
                     if path.metadata()?.len() > 4_000_000 {
                         bail!("Максимальный размер 4 МБ")
                     }
-                    let bytes = std::fs::read(path)?;
+                    let bytes = std::fs::read(&path)?;
                     let mime = if k == "sound" {
                         "audio/mpeg"
                     } else {
