@@ -92,7 +92,7 @@ pub fn start(
             let mut response = reqwest::get(remote).await?.error_for_status()?;
             let total = response.content_length();
             let mut temp = path.as_os_str().to_owned();
-            temp.push(".orbit-part");
+            temp.push(".splashwave-part");
             let temp = PathBuf::from(temp);
             let mut file = tokio::fs::OpenOptions::new()
                 .write(true)

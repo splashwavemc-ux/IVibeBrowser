@@ -14,10 +14,10 @@ fn embed_windows_icon() {
     }
     let mut res = winres::WindowsResource::new();
     res.set_icon("assets/icon.ico")
-        .set("ProductName", "Orbit")
-        .set("FileDescription", "Orbit — браузер")
-        .set("InternalName", "orbit.exe")
-        .set("OriginalFilename", "orbit.exe");
+        .set("ProductName", "SplashWaveMC")
+        .set("FileDescription", "SplashWaveMC — браузер")
+        .set("InternalName", "SplashWaveMC.exe")
+        .set("OriginalFilename", "SplashWaveMC.exe");
     res.compile().expect(
         "winres: не удалось вшить icon.ico — установите Windows SDK (rc.exe) \
          и соберите заново из Developer PowerShell for VS, либо удалите assets/icon.ico",

@@ -107,6 +107,15 @@ pub struct Browser {
     logo: String,
     jobs: HashMap<String, tokio::sync::watch::Sender<bool>>,
 }
+const DEFAULT_ICON: &[u8] = include_bytes!("../assets/icon.ico");
+fn default_icon() -> Option<Icon> {
+    let img = image::load_from_memory(DEFAULT_ICON)
+        .ok()?
+        .thumbnail(256, 256)
+        .into_rgba8();
+    let (width, height) = img.dimensions();
+    Icon::from_rgba(img.into_raw(), width, height).ok()
+}
 fn bounds(win: &Window, top: u32) -> Rect {
     let s = win.inner_size().to_logical::<u32>(win.scale_factor());
     Rect {
@@ -126,7 +135,8 @@ impl Browser {
         db: &Db,
     ) -> Result<Self> {
         let window = WindowBuilder::new()
-            .with_title("Orbit")
+            .with_title("SplashWaveMC")
+            .with_window_icon(default_icon())
             .with_inner_size(LogicalSize::new(1280., 820.))
             .with_min_inner_size(LogicalSize::new(580., 460.))
             .with_decorations(false)
@@ -150,7 +160,7 @@ impl Browser {
             None
         } else {
             dirs::data_local_dir().map(|d| {
-                d.join("Orbit").join(format!(
+                d.join("SplashWaveMC").join(format!(
                     "p-{}",
                     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&profile)
                 ))
@@ -203,7 +213,7 @@ impl Browser {
         }
         let _ = self
             .ui
-            .evaluate_script(&format!("window.eventOrbit?.({},{d})", json!(k)));
+            .evaluate_script(&format!("window.eventSplashWaveMC?.({},{d})", json!(k)));
     }
     fn view(&mut self, s: View) -> Result<()> {
         self.top = s.top;
@@ -240,7 +250,7 @@ impl Browser {
             let b = a.clone();
             let c = a.clone();
             let d = a.clone();
-            let init=format!(r#"window.Orbit=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{Orbit.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
+            let init=format!(r#"window.SplashWaveMC=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{SplashWaveMC.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
             let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top)).with_devtools(true)
  .with_navigation_handler(|s|s.starts_with("https://")||s.starts_with("http://"))
  .with_on_page_load_handler(move|event,url|{if matches!(event,PageLoadEvent::Finished){let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}})
@@ -306,16 +316,23 @@ impl Browser {
             db.save(&self.profile, &stored.to_string())?;
         }
         self.window
-            .set_title(d["brand"].as_str().unwrap_or("Orbit"));
+            .set_title(d["brand"].as_str().unwrap_or("SplashWaveMC"));
         let logo = d["logo"].as_str().unwrap_or_default();
         if logo != self.logo {
-            let img = image::load_from_memory(&decode(logo)?)?
-                .thumbnail(128, 128)
-                .into_rgba8();
-            let (width, height) = img.dimensions();
-            self.window
-                .set_window_icon(Some(Icon::from_rgba(img.into_raw(), width, height)?));
+            // Пустой логотип = стандартный встроенный SplashWaveMC.
+            let icon = if logo.is_empty() {
+                default_icon()
+            } else {
+                let img = image::load_from_memory(&decode(logo)?)?
+                    .thumbnail(128, 128)
+                    .into_rgba8();
+                let (width, height) = img.dimensions();
+                Some(Icon::from_rgba(img.into_raw(), width, height)?)
+            };
             self.logo = logo.into();
+            if let Some(icon) = icon {
+                self.window.set_window_icon(Some(icon));
+            }
         }
         let sound = d["sound"].as_str().unwrap_or_default();
         if sound != self.sound_src {

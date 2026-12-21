@@ -1,7 +1,11 @@
 [package]
-name = "orbit"
+name = "splashwavemc"
 version = "0.1.0"
 edition = "2024"
+
+[[bin]]
+name = "SplashWaveMC"
+path = "src/main.rs"
 
 [dependencies]
 tao = "0.34"
@@ -32,10 +36,10 @@ strip = true
 panic = "abort"
 
 [package.metadata.bundle]
-name = "Orbit"
-identifier = "app.orbit.desktop"
+name = "SplashWaveMC"
+identifier = "app.splashwavemc.desktop"
 category = "public.app-category.productivity"
 
 [package.metadata.packager]
-product-name = "Orbit"
-identifier = "app.orbit.desktop"
+product-name = "SplashWaveMC"
+identifier = "app.splashwavemc.desktop"

@@ -15,10 +15,10 @@ pub fn create(
     let id = win.id();
     let token = format!("{:016x}{:016x}", OsRng.next_u64(), OsRng.next_u64());
     let init = format!(
-        "if(self===top){{window.privateMode={private};window.initial={state};window.profile={};window.orbitPost=(cmd,data)=>window.ipc.postMessage(JSON.stringify(['{token}',cmd,data]));}}",
+        "if(self===top){{window.privateMode={private};window.initial={state};window.profile={};window.splashwavePost=(cmd,data)=>window.ipc.postMessage(JSON.stringify(['{token}',cmd,data]));}}",
         json!(profile)
     );
-    let view=WebViewBuilder::new().with_incognito(private).with_custom_protocol("orbit".into(),|_,request|{
+    let view=WebViewBuilder::new().with_incognito(private).with_custom_protocol("splashwave".into(),|_,request|{
  let (status,mime,body):(u16,_,&'static [u8])=match request.uri().path(){
  "/"|"/index.html"=>(200,"text/html; charset=utf-8",include_bytes!(concat!(env!("OUT_DIR"),"/index.html"))),
  "/dusk.jpg"=>(200,"image/jpeg",include_bytes!("../public/dusk.jpg")),
@@ -26,7 +26,7 @@ pub fn create(
  Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; media-src data: https: http:; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'").body(Cow::Borrowed(body)).unwrap()
  }).with_initialization_script(init).with_ipc_handler(move|r|{
  if let Ok((key,cmd,data))=serde_json::from_str::<(String,String,Value)>(r.body()){if key==token{let _=proxy.send_event(Msg::Command(id,cmd,data));}}
- }).with_navigation_handler(|url|matches!(url.as_str(),"orbit://localhost/"|"http://orbit.localhost/"|"https://orbit.localhost/"|"about:blank"))
- .with_url("orbit://localhost/").build_as_child(win)?;
+ }).with_navigation_handler(|url|matches!(url.as_str(),"splashwave://localhost/"|"http://splashwave.localhost/"|"https://splashwave.localhost/"|"about:blank"))
+ .with_url("splashwave://localhost/").build_as_child(win)?;
     Ok(view)
 }

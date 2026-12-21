@@ -1,4 +1,4 @@
-# Иконка Orbit (.exe и ярлык в Windows)
+# Иконка SplashWaveMC (.exe и ярлык в Windows)
 
 ## Куда положить свой файл
 
@@ -16,7 +16,7 @@ assets/icon.ico
 
 1. В `Cargo.toml` подключён build-крейт `winres`.
 2. `build.rs` при Windows-таргете берёт `assets/icon.ico` и вшивает её
-   в `orbit.exe` при каждой сборке:
+   в `SplashWaveMC.exe` при каждой сборке:
 
    ```sh
    cargo build --release
@@ -34,4 +34,4 @@ Visual Studio Build Tools («Desktop development with C++»). Собирать �
 
 Windows кеширует иконки ярлыков. Если ярлык на рабочем столе был создан до
 этой сборки, старая иконка может сохраниться — удали ярлык и создай новый
-(правой кнопкой по `target\release\orbit.exe` → «Создать ярлык»).
+(правой кнопкой по `target\release\SplashWaveMC.exe` → «Создать ярлык»).

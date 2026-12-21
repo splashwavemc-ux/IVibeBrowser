@@ -24,7 +24,7 @@ impl Db {
     pub fn new() -> Result<Self> {
         let root = dirs::data_local_dir()
             .ok_or_else(|| anyhow!("No data directory"))?
-            .join("Orbit");
+            .join("SplashWaveMC");
         std::fs::create_dir_all(&root)?;
         let db = Connection::open(root.join("profiles.sqlite"))?;
         db.execute_batch(

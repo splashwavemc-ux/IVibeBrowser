@@ -19,9 +19,9 @@ import { FcGoogle } from "react-icons/fc";
 import QRCode from "qrcode";
 
 const w = window as any,
-  native = !!w.orbitPost,
+  native = !!w.splashwavePost,
   priv = !!w.privateMode || (!native && location.hash === "#private");
-const send = (cmd: string, data: any = null) => w.orbitPost?.(cmd, data);
+const send = (cmd: string, data: any = null) => w.splashwavePost?.(cmd, data);
 const engines: Record<string, string> = {
   Google: "https://www.google.com/search?q=",
   Яндекс: "https://yandex.ru/search/?text=",
@@ -142,7 +142,7 @@ function normalizeHistory(raw: any): Hist[] {
 }
 const initial = {
   completed: {} as Record<string, DL>,
-  brand: "Orbit",
+  brand: "SplashWaveMC",
   engine: "Google",
   sites,
   history: [] as Hist[],
@@ -290,7 +290,7 @@ export default function App() {
     const merged: any = {
       ...initial,
       ...(!priv &&
-        (native ? w.initial : JSON.parse(localStorage.orbit || "{}"))),
+        (native ? w.initial : JSON.parse(localStorage.splashwave || "{}"))),
     };
     delete merged.ai; // поле «Адрес ИИ-помощника» удалено
     merged.history = normalizeHistory(merged.history);
@@ -372,7 +372,7 @@ export default function App() {
   const desk = (action: string, data?: any) =>
     native
       ? send(action, data)
-      : info("Доступно в настольном приложении Orbit");
+      : info("Доступно в настольном приложении SplashWaveMC");
   const toggle = (k: "favorites" | "reading", s: string) =>
     update({
       [k]: p[k].includes(s) ? p[k].filter((x) => x !== s) : [s, ...p[k]],
@@ -526,7 +526,7 @@ export default function App() {
     }
     else if (!priv) {
       try {
-        localStorage.orbit = JSON.stringify(p);
+        localStorage.splashwave = JSON.stringify(p);
       } catch {
         info("Недостаточно места для сохранения");
       }
@@ -570,7 +570,7 @@ export default function App() {
     else audio.current = null;
   }, [p.sound]);
   useEffect(() => {
-    w.eventOrbit = (k: string, d: any) => {
+    w.eventSplashWaveMC = (k: string, d: any) => {
       if (k === "awake") status(d);
       else if (k === "vault") {
         pending.get(d[0])?.(d[1]);
@@ -1317,7 +1317,7 @@ export default function App() {
                       onClick={() =>
                         url
                           ? send("download", url)
-                          : info("Сначала откройте страницу в Orbit")
+                          : info("Сначала откройте страницу в SplashWaveMC")
                       }
                     >
                       Скачать HTML
@@ -1458,10 +1458,19 @@ export default function App() {
                 )}
                 {panel === 14 && (
                   <>
+                    <strong>Брендинг браузера</strong>
                     {field("Название браузера", "brand")}
-                    <button onClick={() => pick("logo")}>
-                      {logo(p.logo)} Загрузить логотип
-                    </button>
+                    <div className="row">
+                      <button onClick={() => pick("logo")}>
+                        {logo(p.logo)} Загрузить логотип
+                      </button>
+                      <button
+                        disabled={!p.logo}
+                        onClick={() => update({ logo: "" })}
+                      >
+                        <I.RotateCcw /> Сбросить логотип
+                      </button>
+                    </div>
                     {engine}
                     {check("Светлая тема", "light")}
                     {check("Записывать историю", "record")}
@@ -1492,8 +1501,8 @@ export default function App() {
                     F11 — полный экран
                     {!native && (
                       <a
-                        href="./orbit-source.zip"
-                        download="orbit-source.zip"
+                        href="./splashwave-source.zip"
+                        download="splashwave-source.zip"
                         className="flex items-center gap-2 rounded-xl bg-violet-500/20 p-3 hover:bg-violet-500/30"
                       >
                         <I.Download />

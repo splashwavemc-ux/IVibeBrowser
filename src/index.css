@@ -625,6 +625,8 @@ article button.danger:hover {
   display: flex;
   gap: 12px;
   align-items: center;
+  width: 100%;
+  box-sizing: border-box;
   background: var(--line);
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -636,7 +638,7 @@ article button.danger:hover {
   border-radius: 11px;
   display: grid;
   place-items: center;
-  flex-shrink: 0;
+  flex: 0 0 auto;
 }
 .dl-ico svg {
   color: inherit;
@@ -650,19 +652,26 @@ article button.danger:hover {
   flex-direction: column;
   line-height: 1.35;
 }
-.dl-main strong,
-.dl-main small {
+.dl-main strong {
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.dl-main small {
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .dl-btns {
   display: flex;
-  gap: 4px;
   flex-shrink: 0;
+  gap: 6px;
+  align-items: center;
 }
 .dl-btns button {
-  padding: 7px 9px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 6px 8px;
   background: transparent;
   font-size: 12.5px;
 }
