@@ -235,11 +235,101 @@ fn download_dir_from(state: &Value) -> PathBuf {
             .unwrap_or_else(|| PathBuf::from("."))
     })
 }
-/// JS мгновенного перевода: виджет Google Translate на странице,
-/// целевой язык подставляется JSON-строкой (без format!-скобок).
-fn translate_script(lang: &str) -> String {
-    const TEMPLATE: &str = r##"(()=>{try{const lang=__LANG__;window.googleTranslateElementInit=()=>{try{new window.google.translate.TranslateElement({pageLanguage:'auto',layout:window.google.translate.TranslateElement.InlineLayout.SIMPLE,autoDisplay:false},'__sw_div');const set=()=>{const s=document.querySelector('.goog-te-combo');if(s){s.value=lang;s.dispatchEvent(new Event('change',{bubbles:true}));}};set();setTimeout(set,700);}catch(e){}};if(!document.getElementById('__sw_div')){const d=document.createElement('div');d.id='__sw_div';d.style.display='none';document.body.appendChild(d);}const sc=document.createElement('script');sc.src='https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';document.head.appendChild(sc);}catch(e){}})()"##;
+/// Сбор текстовых узлов страницы для бэкенд-перевода (без инжекта
+/// внешних скриптов — CSP сайтов их блокирует): TreeWalker по тексту,
+/// пропуск script/style/пустых/без букв; повторный вызов возвращает
+/// оригиналы (переключатель туда-обратно целиком на стороне страницы).
+fn collect_script(lang: &str) -> String {
+    const TEMPLATE: &str = r##"(()=>{try{
+if(window.__swTranslated&&window.__swNodes&&window.__swOrig){window.__swToken=(window.__swToken||0)+1;for(var i=0;i<window.__swNodes.length;i++){var n0=window.__swNodes[i];if(n0&&n0.parentNode)n0.nodeValue=window.__swOrig[i];}window.__swTranslated=false;return;}
+var tok=(window.__swToken=(window.__swToken||0)+1);
+var list=[];var texts=[];
+var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode:function(n){
+if(!n.nodeValue||!n.nodeValue.trim())return NodeFilter.FILTER_REJECT;
+var p=n.parentElement;if(!p)return NodeFilter.FILTER_REJECT;
+var tag=p.tagName;if(tag==='SCRIPT'||tag==='STYLE'||tag==='NOSCRIPT'||tag==='TEXTAREA'||tag==='INPUT'||tag==='SELECT')return NodeFilter.FILTER_REJECT;
+return NodeFilter.FILTER_ACCEPT;}});
+var node;
+while(node=w.nextNode()){
+var t=node.nodeValue;
+if(!/[\p{L}]/u.test(t))continue;
+list.push(node);texts.push(t);
+if(texts.length>=400)break;
+}
+window.__swNodes=list;window.__swOrig=texts.slice();window.__swTranslated=true;
+window.ipc.postMessage(JSON.stringify({type:'translate_dom',token:tok,target_lang:__LANG__,texts:texts}));
+}catch(e){}})()"##;
     TEMPLATE.replace("__LANG__", &json!(lang).to_string())
+}
+/// Замена текстовых узлов переводами (ответ бэкенда): только если токен
+/// выдачи совпал с текущим на странице, иначе страница уже ушла вперёд.
+fn apply_script(token: u64, texts: &[String]) -> String {
+    const TEMPLATE: &str = r##"(()=>{try{if(window.__swToken!==__TOKEN__)return;var L=window.__swNodes||[];var T=__TEXTS__;for(var i=0;i<T.length&&i<L.length;i++){var n=L[i];if(n&&n.parentNode){n.nodeValue=T[i];if(n.parentElement)n.parentElement.setAttribute('data-sw-orig','1');}}}catch(e){}})()"##;
+    TEMPLATE
+        .replace("__TOKEN__", &token.to_string())
+        .replace("__TEXTS__", &json!(texts).to_string())
+}
+/// Один запрос к неофициальному endpoint перевода Google (POST q=...):
+/// выполняется из Rust, поэтому CSP/CORS страницы не при чём.
+async fn translate_one(client: &reqwest::Client, lang: &str, q: &str) -> Result<String> {
+    let url = format!(
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={lang}&dt=t"
+    );
+    let resp = client
+        .post(&url)
+        .header("User-Agent", "Mozilla/5.0")
+        .form(&[("q", q)])
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    let mut out = String::new();
+    if let Some(parts) = resp[0].as_array() {
+        for part in parts {
+            if let Some(s) = part[0].as_str() {
+                out.push_str(s);
+            }
+        }
+    }
+    Ok(out)
+}
+/// Пакетный перевод: строки склеиваются разделителем в пачки ~1200
+/// символов (один запрос на пачку); если разделитель потерялся при
+/// переводе — поштучный фолбэк.
+async fn translate_batch(lang: &str, texts: &[String]) -> Result<Vec<String>> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    const SEP: &str = "\n<<<SW>>>\n";
+    let mut chunks: Vec<Vec<String>> = Vec::new();
+    let mut cur: Vec<String> = Vec::new();
+    let mut cur_len = 0usize;
+    for t in texts {
+        if !cur.is_empty() && cur_len + t.len() > 1200 {
+            chunks.push(std::mem::take(&mut cur));
+            cur_len = 0;
+        }
+        cur_len += t.len() + SEP.len();
+        cur.push(t.clone());
+    }
+    if !cur.is_empty() {
+        chunks.push(cur);
+    }
+    let mut out: Vec<String> = Vec::with_capacity(texts.len());
+    for chunk in &chunks {
+        let joined = chunk.join(SEP);
+        let translated = translate_one(&client, lang, &joined).await?;
+        let parts: Vec<&str> = translated.split(SEP).collect();
+        if parts.len() == chunk.len() {
+            out.extend(parts.iter().map(|s| s.to_string()));
+        } else {
+            for item in chunk {
+                out.push(translate_one(&client, lang, item).await?);
+            }
+        }
+    }
+    Ok(out)
 }
 /// Разрешения WebView2 (камера/микрофон/геолокация/уведомления) по правилам
 /// пользователя. В wry 0.53 публичного permission-handler нет, поэтому
@@ -851,7 +941,7 @@ impl Browser {
             && (url.starts_with("http://") || url.starts_with("https://"))
         {
             if let Some(p) = self.pages.get(key) {
-                let _ = p.view.evaluate_script(&translate_script(&self.translate_lang));
+                let _ = p.view.evaluate_script(&collect_script(&self.translate_lang));
             }
         }
         let sweep = match self.cookies_mode.as_str() {
@@ -879,6 +969,13 @@ impl Browser {
                     }
                 }
             }
+        }
+    }
+    /// Применить скрипт замены переведённого текста (пришёл из tokio-задачи
+    /// перевода через Msg::ApplyTranslate в event loop потоке).
+    pub fn apply_translate(&mut self, key: &str, script: &str) {
+        if let Some(p) = self.pages.get(key) {
+            let _ = p.view.evaluate_script(script);
         }
     }
     pub fn reload_current(&mut self) -> Result<()> {
@@ -988,6 +1085,7 @@ impl Browser {
             let js_off = self.perms.lock().map(|p| p.js_disabled).unwrap_or(false);
             let perms_popup = self.perms.clone();
             let key_popup = key.clone();
+            let key_tr = key.clone();
             let init=format!(r#"window.SplashWaveMC=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{SplashWaveMC.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
             let mut builder=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,0.)).with_visible(true).with_background_color((25,25,30,255)).with_devtools(true)
  .with_navigation_handler(|u|u.starts_with("https://")||u.starts_with("http://")||u.starts_with("about:")||u.starts_with("data:")||u.starts_with("blob:"))
@@ -995,9 +1093,9 @@ impl Browser {
  .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let mode=perms_popup.lock().map(|p|p.popups.clone()).unwrap_or_else(|_|"ask".to_owned());if mode=="allow"{return NewWindowResponse::Allow;}if mode=="block"{return NewWindowResponse::Deny;}let _=b.send_event(Msg::Command(id,"open_here".into(),json!([key_popup,url])));}NewWindowResponse::Deny})
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
  .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||e.key==='Escape'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
- .with_ipc_handler(move|r|{let body=r.body();if body.len()<8192{if let Ok(data)=serde_json::from_str::<Value>(body){if let Some("search_new_tab")=data["type"].as_str(){if let Some(q)=data["query"].as_str(){let _=d.send_event(Msg::Command(id,"search_new_tab".into(),json!(q)));}}else if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
+ .with_ipc_handler(move|r|{let body=r.body();if body.len()<300000{if let Ok(data)=serde_json::from_str::<Value>(body){if let Some("search_new_tab")=data["type"].as_str(){if let Some(q)=data["query"].as_str(){let _=d.send_event(Msg::Command(id,"search_new_tab".into(),json!(q)));}}else if let Some("translate_dom")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_dom".into(),json!([key_tr,data])));}else if let Some("translate_page")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_page".into(),json!([key_tr])));}else if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
  .with_initialization_script("try{window.open=function(u){if(u)window.location.href=u;return null;};document.addEventListener('click',function(e){if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a||a.hasAttribute('download'))return;var h=a.href||'';if((h.indexOf('http://')===0||h.indexOf('https://')===0)&&(a.getAttribute('target')||'').toLowerCase()==='_blank'){e.preventDefault();e.stopPropagation();window.location.href=h;}},true);}catch(err){}")
- .with_initialization_script("try{var cm=null;function cmClose(){if(cm){cm.remove();cm=null;}}document.addEventListener('mousedown',function(e){if(cm&&e.button===0&&!cm.contains(e.target))cmClose();},true);document.addEventListener('keydown',function(e){if(e.key==='Escape')cmClose();},true);window.addEventListener('blur',cmClose);document.addEventListener('contextmenu',function(e){e.preventDefault();e.stopPropagation();cmClose();var sel=window.getSelection();var text=sel?sel.toString():'';var selText=text.trim();var tgt=e.target;var field=tgt&&tgt.closest?tgt.closest('input,textarea'):null;var editable=!!(tgt&&tgt.isContentEditable);var items=[];function item(label,fn){items.push({label:label,fn:fn});}if(selText.length>0){item('Копировать',function(){var ok=false;try{ok=document.execCommand('copy');}catch(err){}if(!ok&&navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).catch(function(){});}});var snip=selText.slice(0,25)+(selText.length>25?'...':'');item('Найти «'+snip+'» в браузере',function(){try{window.ipc.postMessage(JSON.stringify({type:'search_new_tab',query:selText.slice(0,1000)}));}catch(err){}});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});}else{item('Назад',function(){window.history.back();});item('Вперёд',function(){window.history.forward();});item('Перезагрузить',function(){window.location.reload();});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});if(field||editable){item('Вставить',function(){var el=field||tgt;var paste=function(t){try{el.focus();if(el.setRangeText){var s=typeof el.selectionStart==='number'?el.selectionStart:0;var en=typeof el.selectionEnd==='number'?el.selectionEnd:s;el.setRangeText(t,s,en,'end');el.dispatchEvent(new Event('input',{bubbles:true}));}else{document.execCommand('paste');}}catch(err){try{document.execCommand('paste');}catch(e2){}}};if(navigator.clipboard&&navigator.clipboard.readText){navigator.clipboard.readText().then(paste).catch(function(){try{document.execCommand('paste');}catch(err){}});}else{try{document.execCommand('paste');}catch(err){}}});}}cm=document.createElement('div');cm.style.cssText='position:fixed;z-index:2147483647;min-width:190px;padding:5px;background:#1d1f26;color:#e8e8f2;border:1px solid rgba(255,255,255,0.12);border-radius:9px;box-shadow:0 10px 32px rgba(0,0,0,0.5);font:13px system-ui,sans-serif;';items.forEach(function(it){var b=document.createElement('div');b.textContent=it.label;b.style.cssText='padding:6px 11px;border-radius:6px;cursor:pointer;white-space:nowrap;';b.addEventListener('mouseenter',function(){b.style.background='rgba(167,139,250,0.25)';});b.addEventListener('mouseleave',function(){b.style.background='transparent';});b.addEventListener('click',function(ev){ev.stopPropagation();cmClose();it.fn();});cm.appendChild(b);});document.body.appendChild(cm);var x=e.clientX,y=e.clientY;var mw=cm.offsetWidth,mh=cm.offsetHeight;if(x+mw>window.innerWidth-6)x=Math.max(6,window.innerWidth-mw-6);if(y+mh>window.innerHeight-6)y=Math.max(6,window.innerHeight-mh-6);cm.style.left=x+'px';cm.style.top=y+'px';},true);}catch(err){}")
+ .with_initialization_script("try{var cm=null;function cmClose(){if(cm){cm.remove();cm=null;}}document.addEventListener('mousedown',function(e){if(cm&&e.button===0&&!cm.contains(e.target))cmClose();},true);document.addEventListener('keydown',function(e){if(e.key==='Escape')cmClose();},true);window.addEventListener('blur',cmClose);document.addEventListener('contextmenu',function(e){e.preventDefault();e.stopPropagation();cmClose();var sel=window.getSelection();var text=sel?sel.toString():'';var selText=text.trim();var tgt=e.target;var field=tgt&&tgt.closest?tgt.closest('input,textarea'):null;var editable=!!(tgt&&tgt.isContentEditable);var items=[];function item(label,fn){items.push({label:label,fn:fn});}if(selText.length>0){item('Копировать',function(){var ok=false;try{ok=document.execCommand('copy');}catch(err){}if(!ok&&navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).catch(function(){});}});var snip=selText.slice(0,25)+(selText.length>25?'...':'');item('Найти «'+snip+'» в браузере',function(){try{window.ipc.postMessage(JSON.stringify({type:'search_new_tab',query:selText.slice(0,1000)}));}catch(err){}});item('Перевести страницу',function(){try{window.ipc.postMessage(JSON.stringify({type:'translate_page'}));}catch(err){}});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});}else{item('Назад',function(){window.history.back();});item('Вперёд',function(){window.history.forward();});item('Перезагрузить',function(){window.location.reload();});item('Перевести страницу',function(){try{window.ipc.postMessage(JSON.stringify({type:'translate_page'}));}catch(err){}});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});if(field||editable){item('Вставить',function(){var el=field||tgt;var paste=function(t){try{el.focus();if(el.setRangeText){var s=typeof el.selectionStart==='number'?el.selectionStart:0;var en=typeof el.selectionEnd==='number'?el.selectionEnd:s;el.setRangeText(t,s,en,'end');el.dispatchEvent(new Event('input',{bubbles:true}));}else{document.execCommand('paste');}}catch(err){try{document.execCommand('paste');}catch(e2){}}};if(navigator.clipboard&&navigator.clipboard.readText){navigator.clipboard.readText().then(paste).catch(function(){try{document.execCommand('paste');}catch(err){}});}else{try{document.execCommand('paste');}catch(err){}}});}}cm=document.createElement('div');cm.style.cssText='position:fixed;z-index:2147483647;min-width:190px;padding:5px;background:#1d1f26;color:#e8e8f2;border:1px solid rgba(255,255,255,0.12);border-radius:9px;box-shadow:0 10px 32px rgba(0,0,0,0.5);font:13px system-ui,sans-serif;';items.forEach(function(it){var b=document.createElement('div');b.textContent=it.label;b.style.cssText='padding:6px 11px;border-radius:6px;cursor:pointer;white-space:nowrap;';b.addEventListener('mouseenter',function(){b.style.background='rgba(167,139,250,0.25)';});b.addEventListener('mouseleave',function(){b.style.background='transparent';});b.addEventListener('click',function(ev){ev.stopPropagation();cmClose();it.fn();});cm.appendChild(b);});document.body.appendChild(cm);var x=e.clientX,y=e.clientY;var mw=cm.offsetWidth,mh=cm.offsetHeight;if(x+mw>window.innerWidth-6)x=Math.max(6,window.innerWidth-mw-6);if(y+mh>window.innerHeight-6)y=Math.max(6,window.innerHeight-mh-6);cm.style.left=x+'px';cm.style.top=y+'px';},true);}catch(err){}")
  .with_initialization_script(init).with_url(&url);
             if js_off {
                 builder = builder.with_javascript_disabled();
@@ -1159,6 +1257,48 @@ impl Browser {
             }
             "back" => {
                 self.go_back();
+            }
+            "translate_dom" => {
+                // Тексты из страницы -> перевод на бэкенде (без CSP/CORS) ->
+                // замена в DOM исходной вкладки по токену этой выдачи.
+                let key = d[0].as_str().unwrap_or_default().to_owned();
+                let token = d[1]["token"].as_u64().unwrap_or(0);
+                let lang = d[1]["target_lang"].as_str().unwrap_or("ru").to_owned();
+                let texts: Vec<String> = d[1]["texts"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_owned()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !texts.is_empty() && !key.is_empty() {
+                    let lang = if lang.is_empty() {
+                        self.translate_lang.clone()
+                    } else {
+                        lang
+                    };
+                    let proxy = self.proxy.clone();
+                    let wid = self.window.id();
+                    tokio::spawn(async move {
+                        if let Ok(out) = translate_batch(&lang, &texts).await {
+                            let _ = proxy.send_event(Msg::ApplyTranslate(
+                                wid,
+                                key,
+                                apply_script(token, &out),
+                            ));
+                        }
+                    });
+                }
+            }
+            "translate_page" => {
+                // Пункт контекстного меню той же страницы: сбор узлов
+                // именно в ней (ключ вкладки приходит из IPC-замыкания).
+                let key = d[0].as_str().unwrap_or_default();
+                let script = collect_script(&self.translate_lang.clone());
+                if let Some(p) = self.pages.get(key) {
+                    let _ = p.view.evaluate_script(&script);
+                }
             }
             "search_new_tab" => {
                 // Контекстное меню страницы: новая соседняя вкладка с
@@ -1328,7 +1468,7 @@ impl Browser {
                     .pages
                     .get(&self.current)
                     .ok_or_else(|| anyhow::anyhow!("Нет открытой страницы"))?;
-                page.view.evaluate_script(&translate_script(&lang))?;
+                page.view.evaluate_script(&collect_script(&lang))?;
             }
             "pick_download_dir" => {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {

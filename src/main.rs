@@ -20,6 +20,7 @@ use tao::{
 enum Msg {
     Command(WindowId, String, Value),
     Update(WindowId, &'static str, Value),
+    ApplyTranslate(WindowId, String, String),
 }
 type Proxy = EventLoopProxy<Msg>;
 fn main() -> Result<()> {
@@ -67,6 +68,11 @@ fn main() -> Result<()> {
             } => {
                 if let Some(b) = windows.get_mut(&window_id) {
                     b.maybe_focus_hover(position.x, position.y)
+                }
+            }
+            Event::UserEvent(Msg::ApplyTranslate(id, key, script)) => {
+                if let Some(b) = windows.get_mut(&id) {
+                    b.apply_translate(&key, &script)
                 }
             }
             Event::UserEvent(Msg::Update(id, k, v)) => {
