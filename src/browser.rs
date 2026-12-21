@@ -250,7 +250,7 @@ fn attach_permissions(view: &WebView, perms: Arc<Mutex<PermState>>) {
     let wv = view.webview();
     let _ = unsafe {
         wv.add_PermissionRequested(
-            &PermissionRequestedEventHandler::create(Box::new(move |_, args| unsafe {
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
                 args.PermissionKind(&mut kind)?;
@@ -695,7 +695,7 @@ impl Browser {
         let lx = x / scale;
         let ly = y / scale;
         let w = self.window.inner_size().width as f64 / scale;
-        if ly < self.top || lx > w {
+        if ly < self.top as f64 || lx > w {
             return;
         }
         self.hover_at = Instant::now();
