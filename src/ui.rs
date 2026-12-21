@@ -5,6 +5,12 @@ use serde_json::{Value, json};
 use std::borrow::Cow;
 use tao::window::Window;
 use wry::{WebView, WebViewBuilder, http::Response};
+/// Экономные аргументы WebView2 (общие для UI и вкладок): лимит
+/// дискового кэша 32 МБ, без синхронизации, фоновых расширений,
+/// дефолтных приложений и невостребованных подсистем движка —
+/// меньше ОЗУ у браузерных процессов. Применяются при создании
+/// environment WebView2 (первым webview с этим контекстом).
+pub const SLIM_WEBVIEW_ARGS: &str = "--disk-cache-size=33554432 --disable-sync --disable-component-extensions-with-background-pages --disable-default-apps --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication";
 pub fn create(
     win: &Window,
     proxy: Proxy,
@@ -35,9 +41,7 @@ pub fn create(
     #[cfg(target_os = "windows")]
     {
         use wry::WebViewBuilderExtWindows as _;
-        builder = builder.with_additional_browser_args(
-            "--disk-cache-size=33554432 --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication",
-        );
+        builder = builder.with_additional_browser_args(SLIM_WEBVIEW_ARGS);
     }
     let view=builder.build_as_child(win)?;
     Ok(view)

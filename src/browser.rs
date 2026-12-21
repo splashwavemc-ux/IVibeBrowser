@@ -955,7 +955,29 @@ impl Browser {
     }
     pub fn discard(&mut self) {
         self.pages
-            .retain(|k, v| k == &self.current || v.last.elapsed() < self.timeout)
+            .retain(|k, v| k == &self.current || v.last.elapsed() < self.timeout);
+        // Жёсткий потолок живых webview: даже если таймер не истёк,
+        // держим не больше MAX_LIVE_PAGES вкладок с живыми рендерерами —
+        // остальные выгружаем (при возврате на них страница пересоздаётся
+        // и перезагружается, как после таймаута). Текущая вкладка
+        // защищена всегда; Split Layout показывает только её одну.
+        const MAX_LIVE_PAGES: usize = 6;
+        if self.pages.len() > MAX_LIVE_PAGES {
+            let current = self.current.clone();
+            let mut by_last: Vec<(String, Instant)> = self
+                .pages
+                .iter()
+                .filter(|(k, _)| *k != &current)
+                .map(|(k, v)| (k.clone(), v.last))
+                .collect();
+            by_last.sort_by(|a, b| b.1.cmp(&a.1));
+            let keep: Vec<String> = by_last
+                .into_iter()
+                .take(MAX_LIVE_PAGES - 1)
+                .map(|(k, _)| k)
+                .collect();
+            self.pages.retain(|k, _| k == &current || keep.contains(k));
+        }
     }
     pub fn receive(&mut self, k: &str, d: Value) {
         if k == "nav_start" {
@@ -1228,9 +1250,7 @@ impl Browser {
             #[cfg(target_os = "windows")]
             {
                 use wry::WebViewBuilderExtWindows as _;
-                builder = builder.with_additional_browser_args(
-                    "--disk-cache-size=33554432 --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication",
-                );
+                builder = builder.with_additional_browser_args(ui::SLIM_WEBVIEW_ARGS);
             }
             let view = builder.build_as_child(&self.window)?;
             attach_permissions(&view, self.perms.clone());
