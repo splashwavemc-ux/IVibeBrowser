@@ -48,6 +48,8 @@ struct Page {
     /// Идёт загрузка: (целевой URL, момент старта). По ней таймаут отсекает
     /// зависшие навигации и показывает локальную заглушку.
     loading: Option<(String, Instant)>,
+    /// Вкладка заморожена WebView2 (TrySuspend) — фоновая страница на паузе.
+    suspended: bool,
 }
 
 /// Железобетонная нормализация адреса на стороне Rust (страховка к фронтовой):
@@ -504,6 +506,163 @@ fn attach_permissions(view: &WebView, perms: Arc<Mutex<PermState>>) {
 }
 #[cfg(not(target_os = "windows"))]
 fn attach_permissions(_view: &WebView, _perms: Arc<Mutex<PermState>>) {}
+
+/// Подстроки рекламных/аналитических хостов: запросы к ним на уровне
+/// сети WebView2 получают пустой ответ 403 вместо настоящих ресурсов.
+#[cfg(target_os = "windows")]
+fn is_blocked_url(url: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    const SUBS: [&str; 10] = [
+        "doubleclick.net",
+        "googlesyndication.com",
+        "google-analytics.com",
+        "googletagmanager.com",
+        "googleadservices.com",
+        "analytics.google.com",
+        "adservice.google.",
+        "imasdk.googleapis.com",
+        "mc.yandex.ru",
+        "google.com/pagead",
+    ];
+    SUBS.iter().any(|s| u.contains(s))
+}
+
+/// RAM: сетевой фильтр WebView2 для вкладки. Регистрирует URI-паттерны
+/// рекламных/аналитических хостов (AddWebResourceRequestedFilter) и
+/// обработчик WebResourceRequested: совпавшим запросам отвечает 403
+/// с пустым телом (CreateWebResourceResponse). Главные документы
+/// (контекст DOCUMENT) никогда не блокируются — переход на google.com
+/// и подобные сайты работает как обычно, режутся только субресурсы.
+#[cfg(target_os = "windows")]
+fn attach_memory_slim(view: &WebView) {
+    use std::ffi::c_void;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    };
+    use webview2_com::WebResourceRequestedEventHandler;
+    use windows::core::Interface as _;
+    use wry::WebViewExtWindows;
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn SHCreateMemStream(pcb: *const u8, cb: u32, ppstm: *mut *mut c_void) -> i32;
+        fn CoTaskMemFree(pv: *mut c_void);
+    }
+    let wv = view.webview();
+    let env = view.environment();
+    let _ = unsafe {
+        for pat in [
+            "*doubleclick.net*",
+            "*googlesyndication.com*",
+            "*google-analytics.com*",
+            "*googletagmanager.com*",
+            "*googleadservices.com*",
+            "*analytics.google.com*",
+            "*adservice.google.*",
+            "*imasdk.googleapis.com*",
+            "*mc.yandex.ru*",
+            "*google.com/pagead*",
+        ] {
+            let _ =
+                wv.AddWebResourceRequestedFilter(pat, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        }
+        wv.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                args.ResourceContext(&mut ctx)?;
+                if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                    return Ok(());
+                }
+                let req = args.Request()?;
+                let mut uri = windows::core::PWSTR::null();
+                req.Uri(&mut uri)?;
+                let url = uri.to_string().unwrap_or_default();
+                if !uri.0.is_null() {
+                    CoTaskMemFree(uri.0.cast::<c_void>());
+                }
+                if !is_blocked_url(&url) {
+                    return Ok(());
+                }
+                // 403 с пустым телом: поток создаём через SHCreateMemStream.
+                let mut stream_ptr: *mut c_void = std::ptr::null_mut();
+                if SHCreateMemStream(std::ptr::null(), 0, &mut stream_ptr) == 0
+                    && !stream_ptr.is_null()
+                {
+                    let stream = windows::Win32::System::Com::IStream::from_raw(stream_ptr);
+                    if let Ok(resp) = env.CreateWebResourceResponse(
+                        &stream,
+                        403,
+                        "Forbidden",
+                        "Content-Type: text/plain\r\n",
+                    ) {
+                        let _ = args.SetResponse(&resp);
+                    }
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )
+    };
+}
+#[cfg(not(target_os = "windows"))]
+fn attach_memory_slim(_view: &WebView) {}
+
+/// RAM: заморозка фоновой вкладки. Ставим низкий уровень памяти
+/// (MemoryUsageLevel::Low) и просим WebView2 приостановить вкладку
+/// (TrySuspend из ICoreWebView2_3): таймеры и анимации встают, память
+/// рендерера уходит ОС. Работает только у скрытой вкладки — вызывать
+/// после update_layout(), когда IsVisible уже false.
+#[cfg(target_os = "windows")]
+fn suspend_page(p: &mut Page) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use webview2_com::TrySuspendCompletedHandler;
+    use windows::core::Interface as _;
+    use wry::WebViewExtWindows;
+    if p.suspended {
+        return;
+    }
+    let _ = p.view.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+    let wv = p.view.webview();
+    if let Ok(w3) = wv.cast::<ICoreWebView2_3>() {
+        let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+        if unsafe { w3.TrySuspend(&handler) }.is_ok() {
+            p.suspended = true;
+        }
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn suspend_page(_p: &mut Page) {}
+
+/// RAM: пробуждение вкладки при возврате на неё: Resume() (если была
+/// заморожена) и обычный уровень памяти.
+#[cfg(target_os = "windows")]
+fn resume_page(p: &mut Page) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows::core::Interface as _;
+    use wry::{MemoryUsageLevel, WebViewExtWindows};
+    let _ = p.view.set_memory_usage_level(MemoryUsageLevel::Normal);
+    if p.suspended {
+        let wv = p.view.webview();
+        if let Ok(w3) = wv.cast::<ICoreWebView2_3>() {
+            let _ = unsafe { w3.Resume() };
+        }
+        p.suspended = false;
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn resume_page(_p: &mut Page) {}
+
+/// Корректное закрытие webview перед удалением вкладки из таблицы:
+/// Close() у ICoreWebView2Controller. Без него преждевременный дроп
+/// wry-обёртки оставляет полуживой контроллер до следующего GC COM.
+#[cfg(target_os = "windows")]
+fn close_page(p: &Page) {
+    use wry::WebViewExtWindows;
+    let _ = unsafe { p.view.controller().Close() };
+}
+#[cfg(not(target_os = "windows"))]
+fn close_page(_p: &Page) {}
 
 /// Единый режим экрана. Три состояния взаимоисключающие: SideMenu и
 /// InternalPage не могут быть активны одновременно ни на миг.
@@ -1118,8 +1277,13 @@ impl Browser {
     }
     pub fn discard(&mut self) {
         let before = self.pages.len();
-        self.pages
-            .retain(|k, v| k == &self.current || v.last.elapsed() < self.timeout);
+        self.pages.retain(|k, v| {
+            let keep = k == &self.current || v.last.elapsed() < self.timeout;
+            if !keep {
+                close_page(v);
+            }
+            keep
+        });
         // Жёсткий потолок живых webview: даже если таймер не истёк,
         // держим не больше MAX_LIVE_PAGES вкладок с живыми рендерерами —
         // остальные выгружаем (при возврате на них страница пересоздаётся
@@ -1140,7 +1304,13 @@ impl Browser {
                 .take(MAX_LIVE_PAGES - 1)
                 .map(|(k, _)| k)
                 .collect();
-            self.pages.retain(|k, _| k == &current || keep.contains(k));
+            self.pages.retain(|k, v| {
+                let still = k == &current || keep.contains(k);
+                if !still {
+                    close_page(v);
+                }
+                still
+            });
         }
         if self.pages.len() < before {
             // Что-то выгрузили — отдаём освободившиеся страницы ОС.
@@ -1328,13 +1498,21 @@ impl Browser {
             }
         }
         let pages_before = self.pages.len();
-        self.pages.retain(|k, _| s.ids.contains(k));
+        self.pages.retain(|k, v| {
+            let keep = s.ids.contains(k);
+            if !keep {
+                // Закрытую вкладку сначала корректно закрываем в WebView2.
+                close_page(v);
+            }
+            keep
+        });
         if self.pages.len() < pages_before {
             // Вкладку закрыли (её webview уничтожен) — сбрасываем
             // рабочие наборы процессов движка.
             Self::trim_working_set();
         }
         let url = normalize_url(&s.url, &s.engine);
+        let prev_key = self.current.clone();
         self.current = s.id.clone();
         // Настоящая навигация (новый URL или страницы ещё нет — переход
         // со стартовой страницы на внешний сайт): страница обязана
@@ -1362,10 +1540,25 @@ impl Browser {
             ViewMode::from_panel(s.panel.unwrap_or(-1))
         };
         self.set_view_mode(mode);
+        if switched {
+            // RAM: ушедшую вкладку замораживаем (TrySuspend + Low),
+            // вернувшуюся — пробуждаем (Resume + Normal). Сначала явно
+            // прячем старую: IsVisible=false обязателен для TrySuspend.
+            if let Some(p) = self.pages.get_mut(&prev_key) {
+                let _ = p.view.set_visible(false);
+                suspend_page(p);
+            }
+            if let Some(p) = self.pages.get_mut(&self.current) {
+                let _ = p.view.set_visible(true);
+                resume_page(p);
+            }
+        }
         if url.is_empty() {
             // Пустой адрес = стартовая страница: load_url("") запрещён,
             // показываем UI со Speed Dial и убираем страницу.
-            self.pages.remove(&self.current);
+            if let Some(p) = self.pages.remove(&self.current) {
+                close_page(&p);
+            }
             self.update_layout();
             self.ui.focus()?;
             return Ok(());
@@ -1434,6 +1627,7 @@ impl Browser {
             }
             let view = builder.build_as_child(&self.window)?;
             attach_permissions(&view, self.perms.clone());
+            attach_memory_slim(&view);
             let loading = Some((url.clone(), Instant::now()));
             self.pages.insert(
                 self.current.clone(),
@@ -1443,6 +1637,7 @@ impl Browser {
                     url,
                     inc: self.private || s.inc,
                     loading,
+                    suspended: false,
                 },
             );
         }
@@ -1883,7 +2078,13 @@ impl Browser {
                 // перезагрузятся при возврате на них) и сбрасываем
                 // рабочие наборы процессов движка в Windows.
                 let current = self.current.clone();
-                self.pages.retain(|k, _| k == &current);
+                self.pages.retain(|k, v| {
+                    let still = k == &current;
+                    if !still {
+                        close_page(v);
+                    }
+                    still
+                });
                 Self::trim_working_set();
             }
             "clear" => {

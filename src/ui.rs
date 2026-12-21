@@ -69,7 +69,7 @@ pub fn migrate_data_urls(profile: &str, state: &mut Value) {
 /// сайт и лимит в 2 рендер-процесса, кэши диска ограничены, без
 /// фоновой сети/component-update/sync/translate, отключён
 /// BackForwardCache (не держит замороженные копии страниц в ОЗУ).
-pub const SLIM_WEBVIEW_ARGS: &str = "--process-per-site --renderer-process-limit=2 --disk-cache-size=52428800 --media-cache-size=33554432 --enable-low-end-device-mode --disable-background-networking --disable-component-update --disable-default-apps --disable-sync --disable-translate --disable-component-extensions-with-background-pages --disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication";
+pub const SLIM_WEBVIEW_ARGS: &str = "--process-per-site --renderer-process-limit=2 --disk-cache-size=52428800 --media-cache-size=33554432 --enable-low-end-device-mode --disable-background-networking --disable-component-update --disable-default-apps --disable-sync --disable-translate --disable-component-extensions-with-background-pages --disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication --js-flags=\"--max-old-space-size=128 --optimize-for-size\" --max-unused-resource-memory-usage-percentage=5 --disable-gpu-shader-disk-cache --disable-2d-canvas-clip-aa --disable-dev-shm-usage --no-pings --disable-breakpad --disable-crash-reporter --disable-domain-reliability";
 pub fn create(
     win: &Window,
     proxy: Proxy,
