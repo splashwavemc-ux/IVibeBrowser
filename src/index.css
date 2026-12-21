@@ -679,7 +679,7 @@ article button.danger:hover {
   background: #a888ed50;
 }
 body:has(.menu-popup) {
-  background: transparent;
+  background: #252434;
 }
 .menu-popup {
   --bar: #252434;

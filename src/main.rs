@@ -62,12 +62,16 @@ fn main() -> Result<()> {
             }
             Event::WindowEvent {
                 window_id,
-                event: WindowEvent::Focused(false),
+                event: WindowEvent::Focused(focused),
                 ..
             } => {
                 for b in windows.values_mut() {
                     if b.is_menu_window(window_id) {
-                        b.menu_lost_focus();
+                        if focused {
+                            b.menu_focus(true);
+                        } else {
+                            b.menu_lost_focus();
+                        }
                         break;
                     }
                 }

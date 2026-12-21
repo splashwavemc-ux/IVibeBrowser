@@ -844,7 +844,16 @@ export default function App() {
               {priv ? "Инкогнито" : p.userName?.trim() || w.profile || "Профиль"}
             </span>
           </button>
-          {btn("Меню", <I.Menu />, () => open(20))}
+          <button
+            title="Меню"
+            aria-label="Меню"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              panel === 20 ? open(-1) : open(20);
+            }}
+          >
+            <I.Menu />
+          </button>
         </div>
         {p.bar && (
           <div className="bookbar">

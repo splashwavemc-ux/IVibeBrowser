@@ -114,6 +114,7 @@ pub struct Browser {
     jobs: HashMap<String, tokio::sync::watch::Sender<bool>>,
     menu_win: Option<Window>,
     menu_view: Option<WebView>,
+    menu_focused: bool,
 }
 const DEFAULT_ICON: &[u8] = include_bytes!("../assets/icon.ico");
 fn default_icon() -> Option<Icon> {
@@ -195,6 +196,7 @@ impl Browser {
             jobs: HashMap::new(),
             menu_win: None,
             menu_view: None,
+            menu_focused: false,
         };
         b.layout();
         Ok(b)
@@ -213,17 +215,32 @@ impl Browser {
     pub fn is_menu_window(&self, id: WindowId) -> bool {
         self.menu_win.as_ref().map(|w| w.id()) == Some(id)
     }
+    pub fn menu_focus(&mut self, focused: bool) {
+        if focused {
+            self.menu_focused = true;
+        }
+    }
     pub fn menu_lost_focus(&mut self) {
-        self.receive("menu_close", Value::Null);
+        // Не закрываем по ложному Focused(false) при создании окна —
+        // только если попап реально был в фокусе.
+        if self.menu_focused {
+            self.menu_focused = false;
+            self.receive("menu_close", Value::Null);
+        }
     }
     fn close_menu(&mut self) {
         self.menu_view = None;
         self.menu_win = None;
+        self.menu_focused = false;
     }
     fn position_menu(&self) {
         let Some(w) = &self.menu_win else { return };
         let scale = self.window.scale_factor();
-        let pos = self.window.outer_position().unwrap_or_default().to_logical::<f64>(scale);
+        let pos = self.window
+            .inner_position()
+            .or_else(|_| self.window.outer_position())
+            .unwrap_or_default()
+            .to_logical::<f64>(scale);
         let size = self.window.inner_size().to_logical::<f64>(scale);
         let msize = w.inner_size().to_logical::<f64>(scale);
         let _ = w.set_outer_position(Position::Logical(LogicalPosition::new(
@@ -231,7 +248,7 @@ impl Browser {
             pos.y + self.top as f64 + 4.,
         )));
     }
-    // Главное меню — отдельное прозрачное always-on-top окно без рамок
+    // Главное меню — отдельное always-on-top окно без рамок
     // поверх дочернего WebView сайта: страницу при этом не скрываем.
     fn show_menu(&mut self, target: &EventLoopWindowTarget<Msg>) -> Result<()> {
         if self.menu_win.is_some() {
@@ -239,7 +256,11 @@ impl Browser {
             return Ok(());
         }
         let scale = self.window.scale_factor();
-        let pos = self.window.outer_position().unwrap_or_default().to_logical::<f64>(scale);
+        let pos = self.window
+            .inner_position()
+            .or_else(|_| self.window.outer_position())
+            .unwrap_or_default()
+            .to_logical::<f64>(scale);
         let size = self.window.inner_size().to_logical::<f64>(scale);
         let width = 338.;
         let height = (size.height - self.top as f64 - 16.).clamp(200., 660.);
@@ -253,13 +274,17 @@ impl Browser {
             .with_decorations(false)
             .with_resizable(false)
             .with_always_on_top(true)
-            .with_transparent(true)
+            .with_visible(true)
             .build(target)?;
+        // Непрозрачное окно: прозрачный tao-окно + дочерний WebView2 на
+        // Windows не композитится (меню невидимо). Фон задаёт сама
+        // страница (.menu-popup), окно только дублирует always-on-top.
+        win.set_visible(true);
+        win.set_always_on_top(true);
         let id = self.window.id();
         let a = self.proxy.clone();
         let c = self.proxy.clone();
         let view = WebViewBuilder::new()
-            .with_transparent(true)
             .with_custom_protocol("splashwave".into(), |_, request| {
                 let (status, mime, body): (u16, _, &'static [u8]) =
                     match request.uri().path() {
@@ -296,6 +321,8 @@ impl Browser {
             })
             .with_url("splashwave://localhost/?menu=1")
             .build_as_child(&win)?;
+        view.set_visible(true)?;
+        win.set_focus();
         self.menu_view = Some(view);
         self.menu_win = Some(win);
         self.position_menu();
