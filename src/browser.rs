@@ -10,6 +10,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tao::{
@@ -141,6 +143,143 @@ fn error_page(url: &str) -> String {
     ERROR_PAGE_TEMPLATE.replace("__URL__", &esc)
 }
 
+/// Разрешения сайтов и настройки из состояния фронта (SQLite):
+/// глобальные значения по умолчанию + переопределения по origin.
+#[derive(Clone, Default)]
+struct PermState {
+    global: HashMap<String, String>,
+    sites: HashMap<String, HashMap<String, String>>,
+    popups: String,
+    js_disabled: bool,
+}
+impl PermState {
+    fn from_state(state: &Value) -> Self {
+        let mut global = HashMap::new();
+        for k in ["camera", "mic", "geo", "notifications", "popups", "js"] {
+            let def = if k == "js" { "allow" } else { "ask" };
+            global.insert(
+                k.to_owned(),
+                state["sitePerms"][k]
+                    .as_str()
+                    .unwrap_or(def)
+                    .to_owned(),
+            );
+        }
+        let mut sites = HashMap::new();
+        if let Some(obj) = state["sitePermsSites"].as_object() {
+            for (origin, perms) in obj {
+                let mut m = HashMap::new();
+                if let Some(po) = perms.as_object() {
+                    for (k, v) in po {
+                        if let Some(s) = v.as_str() {
+                            m.insert(k.clone(), s.to_owned());
+                        }
+                    }
+                }
+                sites.insert(origin.clone(), m);
+            }
+        }
+        let js_disabled = global.get("js").map(|s| s == "block").unwrap_or(false);
+        let popups = global
+            .get("popups")
+            .cloned()
+            .unwrap_or_else(|| "ask".into());
+        Self {
+            global,
+            sites,
+            popups,
+            js_disabled,
+        }
+    }
+    /// Some(true) — разрешить, Some(false) — запретить, None — спрашивать
+    /// (решение не навязываем: остаётся дефолтное поведение WebView2).
+    fn decide(&self, kind: &str, origin: &str) -> Option<bool> {
+        let v = self
+            .sites
+            .get(origin)
+            .and_then(|m| m.get(kind))
+            .or_else(|| self.global.get(kind));
+        match v.map(|s| s.as_str()) {
+            Some("allow") => Some(true),
+            Some("block") => Some(false),
+            _ => None,
+        }
+    }
+}
+fn origin_of(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    rest.split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+fn download_dir_from(state: &Value) -> PathBuf {
+    if let Some(s) = state["downloadDir"].as_str().filter(|s| !s.is_empty()) {
+        return PathBuf::from(s);
+    }
+    dirs::download_dir().unwrap_or_else(|| {
+        dirs::home_dir()
+            .map(|h| h.join("Downloads"))
+            .unwrap_or_else(|| PathBuf::from("."))
+    })
+}
+/// JS мгновенного перевода: виджет Google Translate на странице,
+/// целевой язык подставляется JSON-строкой (без format!-скобок).
+fn translate_script(lang: &str) -> String {
+    const TEMPLATE: &str = r##"(()=>{try{const lang=__LANG__;window.googleTranslateElementInit=()=>{try{new window.google.translate.TranslateElement({pageLanguage:'auto',layout:window.google.translate.TranslateElement.InlineLayout.SIMPLE,autoDisplay:false},'__sw_div');const set=()=>{const s=document.querySelector('.goog-te-combo');if(s){s.value=lang;s.dispatchEvent(new Event('change',{bubbles:true}));}};set();setTimeout(set,700);}catch(e){}};if(!document.getElementById('__sw_div')){const d=document.createElement('div');d.id='__sw_div';d.style.display='none';document.body.appendChild(d);}const sc=document.createElement('script');sc.src='https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';document.head.appendChild(sc);}catch(e){}})()"##;
+    TEMPLATE.replace("__LANG__", &json!(lang).to_string())
+}
+/// Разрешения WebView2 (камера/микрофон/геолокация/уведомления) по правилам
+/// пользователя. В wry 0.53 публичного permission-handler нет, поэтому
+/// вешаем PermissionRequested напрямую на ICoreWebView2 (как это делает
+/// сам wry для clipboard). Не-Windows — заглушка.
+#[cfg(target_os = "windows")]
+fn attach_permissions(view: &WebView, perms: Arc<Mutex<PermState>>) {
+    // Типы WebView2 — из webview2-com (как у самого wry), windows — только PWSTR.
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        PermissionRequestedEventHandler, COREWEBVIEW2_PERMISSION_KIND,
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
+        COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    };
+    use wry::WebViewExtWindows;
+    let wv = view.webview();
+    let _ = unsafe {
+        wv.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| unsafe {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                let key = match kind {
+                    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "mic",
+                    COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camera",
+                    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "geo",
+                    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notifications",
+                    _ => return Ok(()),
+                };
+                let mut uri = windows::core::PWSTR::null();
+                args.Uri(&mut uri)?;
+                let origin = origin_of(&uri.to_string().unwrap_or_default());
+                let decision = perms.lock().ok().and_then(|p| p.decide(key, &origin));
+                if let Some(allow) = decision {
+                    args.SetState(if allow {
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                    } else {
+                        COREWEBVIEW2_PERMISSION_STATE_DENY
+                    })?;
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )
+    };
+}
+#[cfg(not(target_os = "windows"))]
+fn attach_permissions(_view: &WebView, _perms: Arc<Mutex<PermState>>) {}
+
 /// Единый режим экрана. Три состояния взаимоисключающие: SideMenu и
 /// InternalPage не могут быть активны одновременно ни на миг.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +310,9 @@ fn page_name(panel: i32) -> &'static str {
         17 => "add_site",
         18 => "profile",
         19 => "search",
+        21 => "branding",
+        22 => "behavior",
+        23 => "privacy",
         _ => "settings",
     }
 }
@@ -223,6 +365,11 @@ pub struct Browser {
     tab_ids: Vec<String>,
     /// Единственный источник истины о режиме экрана (взаимоисключающе).
     pub view_mode: ViewMode,
+    perms: Arc<Mutex<PermState>>,
+    translate: bool,
+    translate_lang: String,
+    cookies_mode: String,
+    download_dir: PathBuf,
 }
 // Стандартная иконка окна — строго фото пользователя assets/my_logo.png
 // (никаких сгенерированных картинок: файл читается как есть).
@@ -333,6 +480,39 @@ impl Browser {
             }
         }
 
+        // Настройки из сохранённой сессии применяем сразу на старте:
+        // папка загрузок, переводчик, разрешения, cookie и сессия вкладок.
+        let download_dir = download_dir_from(&state);
+        if state["downloadDir"]
+            .as_str()
+            .map(|s| s.is_empty())
+            .unwrap_or(true)
+        {
+            if let Some(obj) = state.as_object_mut() {
+                obj.insert(
+                    "downloadDir".into(),
+                    json!(download_dir.display().to_string()),
+                );
+            }
+        }
+        if state["saveTabs"].as_bool() == Some(false) {
+            // Сохранение вкладок выключено: старт только с чистой Speed Dial.
+            if let Some(obj) = state.as_object_mut() {
+                obj.insert(
+                    "tabs".into(),
+                    json!([{"id": "fresh", "url": "", "back": [], "next": [], "inc": false}]),
+                );
+                obj.insert("active".into(), json!(0));
+            }
+        }
+        let perms = Arc::new(Mutex::new(PermState::from_state(&state)));
+        let translate = state["translate"].as_bool().unwrap_or(false);
+        let translate_lang = state["translateLang"]
+            .as_str()
+            .unwrap_or("ru")
+            .to_owned();
+        let cookies_mode = state["cookies"].as_str().unwrap_or("allow").to_owned();
+
         let ui = ui::create(&window, proxy.clone(), private, &profile, &state)?;
         let path = if private {
             None
@@ -365,6 +545,11 @@ impl Browser {
             jobs: HashMap::new(),
             tab_ids: Vec::new(),
             view_mode: ViewMode::WebTab,
+            perms,
+            translate,
+            translate_lang,
+            cookies_mode,
+            download_dir,
         };
         b.update_layout();
         Ok(b)
@@ -471,6 +656,7 @@ impl Browser {
             }
             return;
         }
+        let mut loc: Option<(String, String)> = None;
         if k == "location" {
             let Some(key) = d[0].as_str() else { return };
             let Some(url) = d[1].as_str() else { return };
@@ -492,6 +678,10 @@ impl Browser {
                 return;
             }
             page.url = url.into();
+            loc = Some((key.to_owned(), url.to_owned()));
+        }
+        if let Some((key, url)) = loc {
+            self.after_location(&key, &url);
         }
         let _ = self
             .ui
@@ -511,6 +701,44 @@ impl Browser {
     /// Перезагрузка активной страницы. Если сейчас показана локальная
     /// заглушка таймаута (about:blank), reload() перегрузил бы её саму —
     /// вместо этого заново грузим целевой адрес страницы.
+    /// После загрузки страницы: автоперевод (если включён) и удаление
+    /// сторонних cookie по выбранному режиму.
+    fn after_location(&mut self, key: &str, url: &str) {
+        if self.translate
+            && key == self.current
+            && (url.starts_with("http://") || url.starts_with("https://"))
+        {
+            if let Some(p) = self.pages.get(key) {
+                let _ = p.view.evaluate_script(&translate_script(&self.translate_lang));
+            }
+        }
+        let sweep = match self.cookies_mode.as_str() {
+            "block_all" => true,
+            "block_incognito" => self
+                .pages
+                .get(key)
+                .map(|p| p.inc)
+                .unwrap_or(false),
+            _ => false,
+        };
+        if sweep {
+            let host = origin_of(url);
+            if let Some(p) = self.pages.get(key) {
+                if let Ok(cookies) = p.view.cookies_for_url(url) {
+                    for c in &cookies {
+                        let dom = c.domain().unwrap_or("").trim_start_matches('.');
+                        let party = !dom.is_empty()
+                            && dom != host
+                            && !host.ends_with(&format!(".{dom}"))
+                            && !dom.ends_with(&format!(".{host}"));
+                        if party {
+                            let _ = p.view.delete_cookie(c);
+                        }
+                    }
+                }
+            }
+        }
+    }
     pub fn reload_current(&mut self) -> Result<()> {
         let retry = self.pages.get(&self.current).and_then(|p| {
             let cur = p.view.url().ok()?;
@@ -606,15 +834,22 @@ impl Browser {
             let c = a.clone();
             let d = a.clone();
             let e = a.clone();
+            let js_off = self.perms.lock().map(|p| p.js_disabled).unwrap_or(false);
+            let perms_popup = self.perms.clone();
             let init=format!(r#"window.SplashWaveMC=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{SplashWaveMC.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
-            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,0.)).with_visible(true).with_background_color((25,25,30,255)).with_devtools(true)
+            let mut builder=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,0.)).with_visible(true).with_background_color((25,25,30,255)).with_devtools(true)
  .with_navigation_handler(|u|u.starts_with("https://")||u.starts_with("http://")||u=="about:blank")
  .with_on_page_load_handler(move|event,url|{match event{PageLoadEvent::Started=>{let _=e.send_event(Msg::Update(id,"nav_start",json!([key,url])));}PageLoadEvent::Finished=>{let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}}})
- .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let _=b.send_event(Msg::Update(id,"popup",json!(url)));}NewWindowResponse::Deny})
+ .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let allow_popup=perms_popup.lock().map(|p|p.popups=="allow").unwrap_or(false);if allow_popup{return NewWindowResponse::Allow;}let _=b.send_event(Msg::Update(id,"popup",json!(url)));}NewWindowResponse::Deny})
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
  .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||e.key==='Escape'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
  .with_ipc_handler(move|r|{if r.body().len()<140{if let Ok(data)=serde_json::from_str::<Value>(r.body()){if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
- .with_initialization_script(init).with_url(&url).build_as_child(&self.window)?;
+ .with_initialization_script(init).with_url(&url);
+            if js_off {
+                builder = builder.with_javascript_disabled();
+            }
+            let view = builder.build_as_child(&self.window)?;
+            attach_permissions(&view, self.perms.clone());
             let loading = Some((url.clone(), Instant::now()));
             self.pages.insert(
                 self.current.clone(),
@@ -639,6 +874,21 @@ impl Browser {
         Ok(())
     }
     fn save(&mut self, d: &Value, db: &Db) -> Result<()> {
+        // Живые настройки из фронта фиксируем в Rust сразу: переводчик,
+        // cookie, разрешения и папка загрузок действуют без перезапуска.
+        self.translate = d["translate"].as_bool().unwrap_or(self.translate);
+        if let Some(lang) = d["translateLang"].as_str() {
+            self.translate_lang = lang.to_owned();
+        }
+        if let Some(mode) = d["cookies"].as_str() {
+            self.cookies_mode = mode.to_owned();
+        }
+        if let Some(dir) = d["downloadDir"].as_str().filter(|s| !s.is_empty()) {
+            self.download_dir = PathBuf::from(dir);
+        }
+        if let Ok(mut p) = self.perms.lock() {
+            *p = PermState::from_state(d);
+        }
         if !self.private {
             // История не хранится в JSON-состоянии (отдельная таблица),
             // а инкогнито-вкладки не должны попадать в сохранённую сессию.
@@ -671,6 +921,16 @@ impl Browser {
             if let Some((kept, idx)) = filtered_tabs {
                 stored["tabs"] = json!(kept);
                 stored["active"] = json!(idx);
+            }
+            if stored["saveTabs"].as_bool() == Some(false) {
+                // Сессия вкладок выключена: в БД только чистая стартовая.
+                if let Some(obj) = stored.as_object_mut() {
+                    obj.insert(
+                        "tabs".into(),
+                        json!([{"id": "fresh", "url": "", "back": [], "next": [], "inc": false}]),
+                    );
+                    obj.insert("active".into(), json!(0));
+                }
             }
             db.save(&self.profile, &stored.to_string())?;
         }
@@ -846,8 +1106,28 @@ impl Browser {
                     let _ = proxy.send_event(Msg::Update(id, "vault", json!([msg[3], r.ok()])));
                 });
             }
+            "translate" => {
+                let lang = if text.is_empty() {
+                    self.translate_lang.clone()
+                } else {
+                    text.to_owned()
+                };
+                let page = self
+                    .pages
+                    .get(&self.current)
+                    .ok_or_else(|| anyhow::anyhow!("Нет открытой страницы"))?;
+                page.view.evaluate_script(&translate_script(&lang))?;
+            }
+            "pick_download_dir" => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.download_dir = dir.clone();
+                    self.receive("download_dir", json!(dir.display().to_string()));
+                }
+            }
             "download" => {
-                if let Some((name, tx)) = download::start(text, id, self.proxy.clone())? {
+                if let Some((name, tx)) =
+                    download::start(text, id, self.proxy.clone(), &self.download_dir)?
+                {
                     self.jobs.insert(name, tx);
                 }
             }

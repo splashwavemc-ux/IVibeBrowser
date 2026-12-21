@@ -568,6 +568,13 @@ article button,
 article button:hover {
   background: #a888ed50;
 }
+article .cat-row span {
+  flex: 1;
+}
+article .cat-row svg:last-child {
+  opacity: 0.55;
+  margin-left: auto;
+}
 article svg {
   color: var(--accent);
 }

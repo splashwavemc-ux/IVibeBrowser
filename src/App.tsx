@@ -48,6 +48,9 @@ const PAGE_NAMES: Record<number, string> = {
   17: "add_site",
   18: "profile",
   19: "search",
+  21: "branding",
+  22: "behavior",
+  23: "privacy",
 };
 const PAGE_PANELS: Record<string, number> = Object.fromEntries(
   Object.entries(PAGE_NAMES).map(([n, s]) => [s, +n]),
@@ -95,6 +98,10 @@ const names = [
   "Добавить сайт",
   "Профиль",
   "Поисковая система",
+  "Меню",
+  "Брендинг и внешний вид",
+  "Вкладки и поведение",
+  "Конфиденциальность и сайты",
 ];
 const icons = [
   I.Plus,
@@ -185,6 +192,20 @@ const initial = {
   light: false,
   bar: false,
   record: true,
+  saveTabs: true,
+  translate: false,
+  translateLang: "ru",
+  downloadDir: "",
+  sitePerms: {
+    camera: "ask",
+    mic: "ask",
+    geo: "ask",
+    notifications: "ask",
+    popups: "ask",
+    js: "allow",
+  },
+  sitePermsSites: {} as Record<string, Record<string, string>>,
+  cookies: "allow",
   timer: 5,
   script: "",
   css: "",
@@ -360,7 +381,15 @@ export default function App() {
       // Меню ☰ гасим первой же строкой: любой раздел взаимоисключаем
       // с панелью 20 — она не может остаться поверх открытого окна.
       if (i !== 20) show(i);
-      if ((i === 13 || i === 14) && panel !== i)
+      if (
+        (i === 13 ||
+          i === 14 ||
+          i === 18 ||
+          i === 21 ||
+          i === 22 ||
+          i === 23) &&
+        panel !== i
+      )
         returnTo.current = { panel, active: p.active };
       if (i === 18) {
         setProfName(p.userName || "");
@@ -669,6 +698,8 @@ export default function App() {
             ...old,
             completed: { ...old.completed, [key]: rec },
           }));
+      } else if (k === "download_dir") {
+        update({ downloadDir: d });
       } else if (k === "location") {
         // Локальные страницы (заглушка таймаута Rust, about:blank) адрес
         // вкладки не меняют: не уходим по ним в поиск по кругу.
@@ -756,7 +787,10 @@ export default function App() {
       <input value={p[k]} onChange={(e) => update({ [k]: e.target.value })} />
     </label>
   );
-  const check = (label: string, k: "rgb" | "bar" | "record" | "light") => (
+  const check = (
+    label: string,
+    k: "rgb" | "bar" | "record" | "light" | "saveTabs" | "translate",
+  ) => (
     <label className="row">
       {label}
       <input
@@ -779,6 +813,36 @@ export default function App() {
       </select>
     </label>
   );
+  const permRow = (k: keyof typeof initial.sitePerms, label: string, scope: "global" | "site") => {
+    const h = host(url);
+    const val =
+      scope === "site"
+        ? p.sitePermsSites[h]?.[k] ?? p.sitePerms[k] ?? "ask"
+        : p.sitePerms[k] ?? "ask";
+    return (
+      <label className="row">
+        <span>{label}</span>
+        <select
+          value={val}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (scope === "site")
+              update({
+                sitePermsSites: {
+                  ...p.sitePermsSites,
+                  [h]: { ...(p.sitePermsSites[h] || {}), [k]: v },
+                },
+              });
+            else update({ sitePerms: { ...p.sitePerms, [k]: v } });
+          }}
+        >
+          <option value="ask">Спрашивать</option>
+          <option value="allow">Разрешить</option>
+          <option value="block">Блокировать</option>
+        </select>
+      </label>
+    );
+  };
   const list = (k: "favorites" | "reading") =>
     p[k].length ? (
       p[k].map((s) => (
@@ -973,7 +1037,7 @@ export default function App() {
           )}
           {btn("Домой", <I.House />, () => (url ? go("", 2) : search("")))}
           <div className="address">
-            {btn("Параметры сайта", <I.SlidersHorizontal />, () => open(14))}
+            {btn("Параметры сайта", <I.SlidersHorizontal />, () => open(21))}
             <input
               ref={bar}
               value={addr}
@@ -990,6 +1054,11 @@ export default function App() {
               () => (url ? toggle("favorites", url) : open(3)),
             )}
           </div>
+          {btn("Перевести страницу", <I.Languages />, () =>
+            native
+              ? send("translate", p.translateLang)
+              : info("Перевод доступен в настольном приложении"),
+          )}
           {btn("Скачивания", <I.Download />, () => open(5))}
           {btn("Расширения", <I.Puzzle />, () => open(8))}
           <i />
@@ -1223,7 +1292,16 @@ export default function App() {
             ) : (
               <>
                 <div className="row">
-                  {(panel === 13 || panel === 14) && (
+                  {(panel === 13 ||
+                    panel === 18 ||
+                    panel === 21 ||
+                    panel === 22 ||
+                    panel === 23) && (
+                    <button onClick={() => open(14)} title="К категориям настроек">
+                      <I.ArrowLeft /> К категориям
+                    </button>
+                  )}
+                  {panel === 14 && (
                     <button onClick={backFromSettings} title="Назад к предыдущей странице">
                       <I.ArrowLeft /> Назад
                     </button>
@@ -1314,6 +1392,19 @@ export default function App() {
                 )}
                 {panel === 5 && (
                   <>
+                    <small>
+                      Папка сохранения:{" "}
+                      {p.downloadDir || "Системная папка «Загрузки»"}
+                    </small>
+                    <button
+                      onClick={() =>
+                        native
+                          ? send("pick_download_dir")
+                          : info("Выбор папки доступен в настольном приложении")
+                      }
+                    >
+                      <I.FolderOpen /> Изменить папку
+                    </button>
                     <input
                       placeholder="Прямая ссылка на файл"
                       onChange={(e) => input(e.target.value)}
@@ -1660,13 +1751,130 @@ export default function App() {
                           )}
                       </div>
                     ))}
-                    <button onClick={() => open(14)}>
-                      Название, логотип и тема <I.ChevronRight />
-                    </button>
-                    <button onClick={() => open(-1)}>Готово</button>
                   </>
                 )}
                 {panel === 14 && (
+                  <>
+                    <strong>Настройки</strong>
+                    <small>Выберите категорию:</small>
+                    {(
+                      [
+                        ["Брендинг и внешний вид", 21, <I.Palette />],
+                        ["Профиль пользователя", 18, <I.UserRound />],
+                        ["Кастомизация (Персонализация)", 13, <I.Image />],
+                        ["Вкладки и поведение", 22, <I.Settings />],
+                        ["Конфиденциальность и сайты", 23, <I.Shield />],
+                        ["Скачивания", 5, <I.Download />],
+                      ] as const
+                    ).map(([label, target, icon]) => (
+                      <button
+                        key={target}
+                        className="cat-row"
+                        onClick={() => open(target)}
+                      >
+                        {icon}
+                        <span>{label}</span>
+                        <I.ChevronRight />
+                      </button>
+                    ))}
+                  </>
+                )}
+                {panel === 22 && (
+                  <>
+                    <strong>Вкладки и поведение</strong>
+                    {check("Сохранять открытые вкладки при выходе", "saveTabs")}
+                    <small>
+                      Выключено — при следующем запуске откроется только
+                      стартовая вкладка (Speed Dial).
+                    </small>
+                    {engine}
+                    <label>
+                      Выгружать вкладки через (мин)
+                      <input
+                        type="number"
+                        min={1}
+                        value={p.timer}
+                        onChange={(e) =>
+                          update({ timer: Math.max(1, +e.target.value) })
+                        }
+                      />
+                    </label>
+                    {check("Мгновенный переводчик страниц", "translate")}
+                    <label>
+                      Язык перевода
+                      <select
+                        value={p.translateLang}
+                        onChange={(e) => update({ translateLang: e.target.value })}
+                      >
+                        <option value="ru">Русский</option>
+                        <option value="en">Английский</option>
+                        <option value="de">Немецкий</option>
+                        <option value="fr">Французский</option>
+                        <option value="es">Испанский</option>
+                        <option value="it">Итальянский</option>
+                        <option value="pt">Португальский</option>
+                        <option value="pl">Польский</option>
+                        <option value="uk">Украинский</option>
+                        <option value="kk">Казахский</option>
+                        <option value="zh-CN">Китайский</option>
+                      </select>
+                    </label>
+                    <button
+                      onClick={() =>
+                        native
+                          ? send("translate", p.translateLang)
+                          : info("Перевод доступен в настольном приложении")
+                      }
+                    >
+                      <I.Languages /> Перевести текущую страницу
+                    </button>
+                    <small>
+                      Если переводчик включён тумблером выше, страницы
+                      переводятся автоматически при загрузке.
+                    </small>
+                  </>
+                )}
+                {panel === 23 && (
+                  <>
+                    <strong>Настройки сайтов и разрешения</strong>
+                    <small>Глобально по умолчанию:</small>
+                    {permRow("camera", "Камера", "global")}
+                    {permRow("mic", "Микрофон", "global")}
+                    {permRow("geo", "Геолокация", "global")}
+                    {permRow("notifications", "Уведомления", "global")}
+                    {permRow("popups", "Всплывающие окна", "global")}
+                    {permRow("js", "JavaScript", "global")}
+                    {url && (
+                      <>
+                        <small>Для текущего сайта ({host(url)}):</small>
+                        {permRow("camera", "Камера", "site")}
+                        {permRow("mic", "Микрофон", "site")}
+                        {permRow("geo", "Геолокация", "site")}
+                        {permRow("notifications", "Уведомления", "site")}
+                        {permRow("popups", "Всплывающие окна", "site")}
+                        {permRow("js", "JavaScript", "site")}
+                      </>
+                    )}
+                    <strong>Сторонние файлы cookie</strong>
+                    <select
+                      value={p.cookies}
+                      onChange={(e) => update({ cookies: e.target.value })}
+                    >
+                      <option value="allow">Разрешить все cookie</option>
+                      <option value="block_incognito">
+                        Блокировать сторонние в режиме инкогнито
+                      </option>
+                      <option value="block_all">
+                        Блокировать все сторонние cookie
+                      </option>
+                    </select>
+                    <small>
+                      Сторонние cookie удаляются после загрузки страницы;
+                      в инкогнито данные и так не сохраняются.
+                    </small>
+                  </>
+                )}
+                {panel === 21 && (
                   <>
                     <strong>Брендинг браузера</strong>
                     {field("Название браузера", "brand")}
@@ -1681,20 +1889,8 @@ export default function App() {
                         <I.RotateCcw /> Сбросить логотип
                       </button>
                     </div>
-                    {engine}
                     {check("Светлая тема", "light")}
                     {check("Записывать историю", "record")}
-                    <label>
-                      Выгружать вкладки через (мин)
-                      <input
-                        type="number"
-                        min={1}
-                        value={p.timer}
-                        onChange={(e) =>
-                          update({ timer: Math.max(1, +e.target.value) })
-                        }
-                      />
-                    </label>
                   </>
                 )}
                 {panel === 15 && (

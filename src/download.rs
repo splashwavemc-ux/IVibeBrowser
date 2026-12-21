@@ -59,6 +59,7 @@ pub fn start(
     url: &str,
     id: WindowId,
     proxy: Proxy,
+    dir: &Path,
 ) -> Result<Option<(String, watch::Sender<bool>)>> {
     let remote = reqwest::Url::parse(url)?;
     if !matches!(remote.scheme(), "http" | "https") {
@@ -69,7 +70,11 @@ pub fn start(
         .and_then(|mut p| p.next_back())
         .filter(|s| !s.is_empty() && !s.contains(['/', '\\', ':']))
         .unwrap_or("page.html");
-    let Some(path) = rfd::FileDialog::new().set_file_name(filename).save_file() else {
+    let Some(path) = rfd::FileDialog::new()
+        .set_directory(dir)
+        .set_file_name(filename)
+        .save_file()
+    else {
         return Ok(None);
     };
     let name = path.display().to_string();
