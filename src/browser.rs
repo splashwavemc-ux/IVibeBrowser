@@ -275,15 +275,16 @@ async fn translate_one(client: &reqwest::Client, lang: &str, q: &str) -> Result<
     let url = format!(
         "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={lang}&dt=t"
     );
-    let resp = client
+    let text = client
         .post(&url)
         .header("User-Agent", "Mozilla/5.0")
         .form(&[("q", q)])
         .send()
         .await?
         .error_for_status()?
-        .json::<Value>()
+        .text()
         .await?;
+    let resp: Value = serde_json::from_str(&text)?;
     let mut out = String::new();
     if let Some(parts) = resp[0].as_array() {
         for part in parts {
