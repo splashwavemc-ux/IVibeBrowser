@@ -368,7 +368,6 @@ export default function App() {
   const audio = useRef<HTMLAudioElement | null>(null),
     timer = useRef(0),
     bar = useRef<HTMLInputElement>(null),
-    returnTo = useRef<{ panel: number; active: number } | null>(null),
     removedDownloads = useRef<Set<string>>(new Set()),
     dragFrom = useRef<number | null>(null),
     [dragging, setDragging] = useState<number | null>(null),
@@ -381,16 +380,6 @@ export default function App() {
       // Меню ☰ гасим первой же строкой: любой раздел взаимоисключаем
       // с панелью 20 — она не может остаться поверх открытого окна.
       if (i !== 20) show(i);
-      if (
-        (i === 13 ||
-          i === 14 ||
-          i === 18 ||
-          i === 21 ||
-          i === 22 ||
-          i === 23) &&
-        panel !== i
-      )
-        returnTo.current = { panel, active: p.active };
       if (i === 18) {
         setProfName(p.userName || "");
         setAvatarDraft(p.avatar || "");
@@ -407,19 +396,14 @@ export default function App() {
       value("");
       show(i);
     };
-  function backFromSettings() {
-    const b = returnTo.current;
-    returnTo.current = null;
-    if (b)
-      update({
-        active: Math.min(Math.max(0, b.active), p.tabs.length - 1),
-      });
-    const target = b && b.panel >= 0 && b.panel !== 20 ? b.panel : -1;
-    send(
-      "set_view_mode",
-      target === -1 ? "web" : ["internal", PAGE_NAMES[target] || "settings"],
-    );
-    show(target);
+  // «← Назад»: стек маршрутов живёт в Rust (nav_stack) — он снимает верхний
+  // экран и нотой view_mode ставит нужную панель (WebTab/SideMenu/раздел).
+  // Без натива (превью в браузере) — приближённая имитация того же стека.
+  function goBack() {
+    if (native) send("back");
+    else if (panel === 14) open(20);
+    else if ([13, 18, 21, 22, 23].includes(panel)) open(14);
+    else open(-1);
   }
   const info = (s: string) => {
     notify(s);
@@ -1255,6 +1239,12 @@ export default function App() {
                 }}
               />
             )}
+            <footer>
+              <button onClick={() => open(13)}>
+                <I.SlidersHorizontal />
+                Настроить
+              </button>
+            </footer>
           </>
         )}
       </main>
@@ -1291,6 +1281,9 @@ export default function App() {
             ) : (
               <>
                 <div className="row">
+                  <button onClick={goBack} title="Назад к предыдущему экрану">
+                    <I.ArrowLeft /> Назад
+                  </button>
                   {(panel === 13 ||
                     panel === 18 ||
                     panel === 21 ||
@@ -1298,11 +1291,6 @@ export default function App() {
                     panel === 23) && (
                     <button onClick={() => open(14)} title="К категориям настроек">
                       <I.ArrowLeft /> К категориям
-                    </button>
-                  )}
-                  {panel === 14 && (
-                    <button onClick={backFromSettings} title="Назад к предыдущей странице">
-                      <I.ArrowLeft /> Назад
                     </button>
                   )}
                   <h2>{names[panel]}</h2>

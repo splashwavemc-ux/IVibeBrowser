@@ -366,6 +366,10 @@ pub struct Browser {
     tab_ids: Vec<String>,
     /// Единственный источник истины о режиме экрана (взаимоисключающе).
     pub view_mode: ViewMode,
+    /// Честный стек маршрутов экранов (верхний элемент == текущий
+    /// view_mode): кнопка «← Назад» снимает верхний экран; если стек
+    /// опустел — открывается боковое меню ☰.
+    nav_stack: Vec<ViewMode>,
     perms: Arc<Mutex<PermState>>,
     translate: bool,
     translate_lang: String,
@@ -546,6 +550,7 @@ impl Browser {
             jobs: HashMap::new(),
             tab_ids: Vec::new(),
             view_mode: ViewMode::WebTab,
+            nav_stack: vec![ViewMode::WebTab],
             perms,
             translate,
             translate_lang,
@@ -582,11 +587,90 @@ impl Browser {
     /// взаимоисключающий ViewMode и сразу синхронизирует webview и JS.
     pub fn set_view_mode(&mut self, mode: ViewMode) {
         let changed = self.view_mode != mode;
+        if changed {
+            self.route_to(&mode);
+        }
         self.view_mode = mode;
         if changed {
             self.sync_ui_state();
         } else {
             self.update_layout();
+        }
+    }
+    /// Стек маршрутов: как переход (текущий режим -> `to`) меняет nav_stack.
+    /// Инвариант: верхний элемент стека всегда равен view_mode.
+    fn route_to(&mut self, to: &ViewMode) {
+        // Подкатегории Настроек (уровень ниже корня InternalPage("settings")).
+        const SUB: [&str; 5] = [
+            "customization",
+            "profile",
+            "branding",
+            "behavior",
+            "privacy",
+        ];
+        match to {
+            ViewMode::WebTab => {
+                // Полное закрытие панелей: стек начинается заново с вкладки.
+                self.nav_stack.clear();
+                self.nav_stack.push(ViewMode::WebTab);
+            }
+            ViewMode::SideMenu => {
+                if matches!(self.view_mode, ViewMode::InternalPage(_)) {
+                    // ☰ изнутри раздела: меню открывается поверх «чистого»
+                    // стека, чтобы «← Назад» из раздела снова вёл в меню.
+                    self.nav_stack = vec![ViewMode::WebTab, ViewMode::SideMenu];
+                } else if !matches!(self.nav_stack.last(), Some(ViewMode::SideMenu)) {
+                    self.nav_stack.push(ViewMode::SideMenu);
+                }
+            }
+            ViewMode::InternalPage(next) => {
+                let cur_is_settings = matches!(&self.view_mode, ViewMode::InternalPage(p) if p == "settings");
+                let cur_is_subpage =
+                    matches!(&self.view_mode, ViewMode::InternalPage(p) if SUB.contains(&p.as_str()));
+                if next == "settings" && cur_is_subpage {
+                    // «← К категориям»: шаг на уровень ВЫШЕ к корню Настроек,
+                    // а НЕ новый элемент поверх подкатегории (иначе петля:
+                    // settings -> «← Назад» -> customization). Если корень
+                    // Настроек уже в стеке — всплываем к нему, иначе заменяем
+                    // верхнюю подкатегорию корнем.
+                    if let Some(pos) = self.nav_stack.iter().rposition(
+                        |m| matches!(m, ViewMode::InternalPage(p) if p == "settings"),
+                    ) {
+                        self.nav_stack.truncate(pos + 1);
+                    } else if let Some(top) = self.nav_stack.last_mut() {
+                        *top = ViewMode::InternalPage("settings".to_owned());
+                    }
+                } else if cur_is_settings {
+                    // Корень Настроек -> подкатегория: кладём поверх.
+                    self.nav_stack.push(to.clone());
+                } else if matches!(self.view_mode, ViewMode::InternalPage(_)) {
+                    // Переход между прочими разделами — заменяем верх стека.
+                    if let Some(top) = self.nav_stack.last_mut() {
+                        *top = to.clone();
+                    }
+                } else {
+                    // WebTab/SideMenu -> раздел: кладём поверх текущего экрана.
+                    self.nav_stack.push(to.clone());
+                }
+            }
+        }
+    }
+    /// Кнопка «← Назад»: снимаем текущий экран со стека маршрутов и
+    /// показываем предыдущий. Если стек опустел (позади больше некуда) —
+    /// открываем боковое меню ☰, чтобы сразу выбрать другой пункт,
+    /// не нажимая ☰ повторно.
+    pub fn go_back(&mut self) {
+        self.nav_stack.pop();
+        let mode = match self.nav_stack.last().cloned() {
+            Some(m) => m,
+            None => {
+                self.nav_stack.push(ViewMode::SideMenu);
+                ViewMode::SideMenu
+            }
+        };
+        if mode != self.view_mode {
+            self.view_mode = mode;
+            self.sync_ui_state();
         }
     }
     /// Кнопка ☰: SideMenu -> WebTab; из любого другого режима
@@ -991,6 +1075,9 @@ impl Browser {
             }
             "toggle_menu" => {
                 self.toggle_side_menu();
+            }
+            "back" => {
+                self.go_back();
             }
             "reorder_tabs" => {
                 // Перестановка вкладок drag-and-drop. Фронт уже применил порядок

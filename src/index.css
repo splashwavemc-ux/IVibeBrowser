@@ -95,7 +95,8 @@ header {
 .windows,
 .bookbar,
 .row,
-.search {
+.search,
+footer {
   display: flex;
   align-items: center;
 }
@@ -348,7 +349,8 @@ section {
 .search button:first-child {
   padding: 0 6px;
 }
-.search button:first-child .lucide {
+.search button:first-child .lucide,
+footer button .lucide:last-child:not(:first-child) {
   width: 14px;
 }
 .search input {
@@ -448,6 +450,30 @@ section {
   transform: translate(-50%, -50%);
   touch-action: none;
   cursor: grab;
+}
+footer {
+  position: absolute;
+  bottom: 23px;
+  left: 26px;
+  right: 26px;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+footer button {
+  pointer-events: auto;
+  background: #1a192f85;
+  backdrop-filter: blur(17px);
+  border: 1px solid #ffffff35;
+  padding: 0 16px;
+  height: 40px;
+  border-radius: 24px;
+  font-size: 13.5px;
+}
+footer button:hover {
+  background: #49415cba;
+}
+footer button:first-child svg:first-child {
+  color: #cfb9ff;
 }
 .overlay {
   position: fixed;
@@ -809,6 +835,15 @@ output {
   .search i {
     margin: 0 1px;
   }
+  footer {
+    left: 10px;
+    right: 10px;
+    bottom: 12px;
+  }
+  footer button {
+    padding: 0 10px;
+    font-size: 12px;
+  }
   .clock {
     font-size: 80px;
   }
@@ -825,5 +860,11 @@ output {
   }
   .search {
     margin: 17px 0;
+  }
+  footer {
+    position: relative;
+    inset: auto;
+    width: 94%;
+    margin-top: -55px;
   }
 }
