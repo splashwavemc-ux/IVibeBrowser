@@ -490,6 +490,33 @@ footer button:first-child svg:first-child {
   align-items: start;
   padding-top: 87px;
 }
+/* Внутренние страницы (Настройки/История/Закладки/Скачивания/Кастомизация/
+   Справка и др.) — полноразмерный непрозрачный лист от низа тулбара до низа
+   окна. Никакого прозрачного фона: сквозь раздел не просвечивает ни фон
+   стартовой страницы, ни панель главного меню. */
+.overlay.internal {
+  top: 92px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: #14161c;
+  background: var(--bar);
+  z-index: 5000;
+  justify-content: stretch;
+  align-items: stretch;
+  padding: 0;
+}
+.overlay.internal article {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow-y: auto;
+  background: #14161c;
+  background: var(--bar);
+}
 article {
   background: var(--bar);
   color: var(--text);

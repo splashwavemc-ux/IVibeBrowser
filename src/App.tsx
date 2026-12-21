@@ -357,6 +357,9 @@ export default function App() {
     current = p.tabs[p.active],
     url = current.url,
     open = (i: number) => {
+      // Меню ☰ гасим первой же строкой: любой раздел взаимоисключаем
+      // с панелью 20 — она не может остаться поверх открытого окна.
+      if (i !== 20) show(i);
       if ((i === 13 || i === 14) && panel !== i)
         returnTo.current = { panel, active: p.active };
       if (i === 18) {
@@ -1190,7 +1193,7 @@ export default function App() {
       </main>
       {panel >= 0 && (
         <div
-          className={"overlay " + (panel === 20 ? "menu" : "")}
+          className={"overlay " + (panel === 20 ? "menu" : "internal")}
           style={
             panel === 20
               ? {
@@ -1199,7 +1202,7 @@ export default function App() {
                   paddingBottom: 0,
                   paddingLeft: 0,
                 }
-              : undefined
+              : { top: (p.bar ? 126 : 92) + "px" }
           }
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) open(-1);
