@@ -223,7 +223,7 @@ impl Browser {
     fn position_menu(&self) {
         let Some(w) = &self.menu_win else { return };
         let scale = self.window.scale_factor();
-        let pos = self.window.outer_position().to_logical::<f64>(scale);
+        let pos = self.window.outer_position().unwrap_or_default().to_logical::<f64>(scale);
         let size = self.window.inner_size().to_logical::<f64>(scale);
         let msize = w.inner_size().to_logical::<f64>(scale);
         let _ = w.set_outer_position(Position::Logical(LogicalPosition::new(
@@ -239,7 +239,7 @@ impl Browser {
             return Ok(());
         }
         let scale = self.window.scale_factor();
-        let pos = self.window.outer_position().to_logical::<f64>(scale);
+        let pos = self.window.outer_position().unwrap_or_default().to_logical::<f64>(scale);
         let size = self.window.inner_size().to_logical::<f64>(scale);
         let width = 338.;
         let height = (size.height - self.top as f64 - 16.).clamp(200., 660.);
