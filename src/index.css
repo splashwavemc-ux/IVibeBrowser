@@ -137,10 +137,17 @@ footer {
   border-radius: 11px 11px 0 0;
   font-size: 13px;
   position: relative;
-  transition:
-    transform 0.18s ease,
-    opacity 0.15s;
+  /* Никакого transform-сдвига соседей во время перетаскивания: вкладка
+     уезжала из-под неподвижного курсора, dragover переключался туда-обратно
+     и вкладки бешено дёргались. Двигаем один раз, в drop. */
+  transition: opacity 0.15s;
   user-select: none;
+}
+/* Пока идёт перетаскивание, дочерние элементы вкладок (текст, иконки,
+   крестик ×) не участвуют в hit-test: dragover/dragleave не срабатывают
+   ложно на углах и вложенных тегах, индикатор стоит стабильно. */
+.tabs.drag-active .tab * {
+  pointer-events: none;
 }
 .tab.dragging {
   opacity: 0.45;

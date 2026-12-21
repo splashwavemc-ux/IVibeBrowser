@@ -828,7 +828,13 @@ export default function App() {
     >
       <header>
         <div
-          className="tabs"
+          className={"tabs" + (dragging !== null ? " drag-active" : "")}
+          onDragLeave={(e) => {
+            // Сбрасываем индикатор только при выходе за панель целиком;
+            // между вкладками dragover сам перезапишет цель (без мигания).
+            if (!e.currentTarget.contains(e.relatedTarget as Node))
+              setDragOver(null);
+          }}
           onDragOver={(e) => {
             if (dragFrom.current === null) return;
             e.preventDefault();
@@ -851,21 +857,6 @@ export default function App() {
             {p.brand}
           </button>
           {p.tabs.map((t, i) => {
-            // Плавный сдвиг соседей к точке вставки во время перетаскивания.
-            const slot =
-              dragging !== null && dragOver
-                ? dragOver.before
-                  ? dragOver.index
-                  : dragOver.index + 1
-                : null;
-            const shift =
-              slot === null || dragging === null || dragging === dragOver?.index
-                ? 0
-                : dragging < slot && i > dragging && i < slot
-                  ? -1
-                  : dragging >= slot && i >= slot && i < dragging
-                    ? 1
-                    : 0;
             return (
             <div
               key={t.id}
@@ -888,30 +879,31 @@ export default function App() {
                 e.preventDefault();
                 e.stopPropagation();
                 e.dataTransfer.dropEffect = "move";
-                const hit = dragTarget(e, i);
-                setDragOver((o) =>
-                  o && o.index === hit.index && o.before === hit.before ? o : hit,
-                );
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node))
+                // Только индикатор: DOM в dragover не переставляем и соседей
+                // не двигаем — иначе цикл «уехала из-под курсора/вернулась».
+                // Над самой перетаскиваемой вкладкой индикатор не показываем.
+                if (i === dragFrom.current) {
                   setDragOver(null);
+                  return;
+                }
+                const hit = dragTarget(e, i);
+                setDragOver((o) => {
+                  if (o && o.index === hit.index) {
+                    if (o.before === hit.before) return o;
+                    // Гистерезис 6px у центра вкладки: сторона вставки
+                    // не прыгает, когда курсор дрожит на границе половин.
+                    const r = e.currentTarget.getBoundingClientRect();
+                    if (Math.abs(e.clientX - (r.left + r.width / 2)) < 6)
+                      return o;
+                  }
+                  return hit;
+                });
               }}
               onDrop={(e) => {
                 e.stopPropagation();
                 finishDrop(e, i);
               }}
               onDragEnd={endDrag}
-              style={
-                shift
-                  ? {
-                      transform:
-                        shift < 0
-                          ? "translateX(calc(-100% - 5px))"
-                          : "translateX(calc(100% + 5px))",
-                    }
-                  : undefined
-              }
               className={
                 "tab " +
                 (i === p.active ? "active " : "") +
