@@ -1484,6 +1484,26 @@ impl Browser {
         }
     }
     pub fn receive(&mut self, k: &str, d: Value) {
+        // HTML5-fullscreen видео: COM-событие WebView2 ("fullscreen") и
+        // JS-перехват fullscreenchange страницы ("video_fullscreen")
+        // приходят через Msg::Update именно сюда, в receive().
+        // d = {"id": tabId, "on": bool}. Применяем только к текущей
+        // вкладке; фоновая вкладка с fullscreen не должна трогать
+        // главное окно.
+        if k == "fullscreen" || k == "video_fullscreen" {
+            let id = d.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let on = d.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(p) = self.pages.get_mut(id) {
+                p.is_video_fullscreen = on;
+            }
+            if id == self.current {
+                self.set_video_fullscreen(on);
+                let _ = self.ui.evaluate_script(&format!(
+                    "window.eventSplashWaveMC?.(\"video_fullscreen\",{on})"
+                ));
+            }
+            return;
+        }
         if k == "nav_start" {
             // Старт навигации вкладки: запоминаем (url, момент) и взводим
             // таймаут — зависшая загрузка не должна висеть чёрным экраном.
@@ -2301,26 +2321,6 @@ impl Browser {
                 }
                 // Кэш движка сброшен — возвращаем страницы ОС.
                 Self::trim_working_set();
-            }
-            // HTML5-fullscreen видео: WebView2 сообщил, что элемент
-            // страницы вошёл/вышел в fullscreen (кнопка плеера YouTube,
-            // Esc). d = {"id": tabId, "on": bool}. Применяем только к
-            // текущей вкладке; фоновая вкладка с fullscreen не должна
-            // трогать главное окно.
-            "fullscreen" | "video_fullscreen" => {
-                let id = d.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let on = d.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
-                if let Some(p) = self.pages.get_mut(id) {
-                    p.is_video_fullscreen = on;
-                }
-                if id == self.current {
-                    self.set_video_fullscreen(on);
-                    // Фронт прячет шапку (вкладки + адресная строка),
-                    // чтобы видео заняло 100% экрана без хрома браузера.
-                    let _ = self.ui.evaluate_script(&format!(
-                        "window.eventSplashWaveMC?.(\"video_fullscreen\",{on})"
-                    ));
-                }
             }
             "reload" | "find" | "dev" | "print" => {
                 if cmd == "reload" {
