@@ -60,6 +60,15 @@ fn main() -> Result<()> {
                     b.update_layout()
                 }
             }
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::CursorMoved { position, .. },
+                ..
+            } => {
+                if let Some(b) = windows.get_mut(&window_id) {
+                    b.maybe_focus_hover(position.x, position.y)
+                }
+            }
             Event::UserEvent(Msg::Update(id, k, v)) => {
                 if let Some(b) = windows.get_mut(&id) {
                     b.receive(k, v)

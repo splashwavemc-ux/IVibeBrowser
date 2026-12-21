@@ -370,6 +370,11 @@ pub struct Browser {
     /// view_mode): кнопка «← Назад» снимает верхний экран; если стек
     /// опустел — открывается боковое меню ☰.
     nav_stack: Vec<ViewMode>,
+    /// Момент последнего UI-взаимодействия (команды фронта): hover-фокус
+    /// вкладки не перехватывает ввод, пока пользователь печатает в UI.
+    ui_active: Instant,
+    /// Последний hover-фокус (троттлинг для событий движения мыши).
+    hover_at: Instant,
     perms: Arc<Mutex<PermState>>,
     translate: bool,
     translate_lang: String,
@@ -551,6 +556,8 @@ impl Browser {
             tab_ids: Vec::new(),
             view_mode: ViewMode::WebTab,
             nav_stack: vec![ViewMode::WebTab],
+            ui_active: Instant::now(),
+            hover_at: Instant::now(),
             perms,
             translate,
             translate_lang,
@@ -671,6 +678,29 @@ impl Browser {
         if mode != self.view_mode {
             self.view_mode = mode;
             self.sync_ui_state();
+        }
+    }
+    /// Фокус вкладке при наведении мыши на область сайта: первый клик
+    /// по странице никогда не уходит впустую на активацию WebView2.
+    /// Не срабатывает при открытой панели и пока пользователь активно
+    /// работает в UI (адресная строка); не чаще раза в 400 мс.
+    pub fn maybe_focus_hover(&mut self, x: f64, y: f64) {
+        if self.view_mode != ViewMode::WebTab
+            || self.ui_active.elapsed() < Duration::from_millis(1500)
+            || self.hover_at.elapsed() < Duration::from_millis(400)
+        {
+            return;
+        }
+        let scale = self.window.scale_factor();
+        let lx = x / scale;
+        let ly = y / scale;
+        let w = self.window.inner_size().width as f64 / scale;
+        if ly < self.top || lx > w {
+            return;
+        }
+        self.hover_at = Instant::now();
+        if let Some(p) = self.pages.get(&self.current) {
+            let _ = p.view.focus();
         }
     }
     /// Кнопка ☰: SideMenu -> WebTab; из любого другого режима
@@ -945,14 +975,16 @@ impl Browser {
             let e = a.clone();
             let js_off = self.perms.lock().map(|p| p.js_disabled).unwrap_or(false);
             let perms_popup = self.perms.clone();
+            let key_popup = key.clone();
             let init=format!(r#"window.SplashWaveMC=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{SplashWaveMC.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
             let mut builder=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,0.)).with_visible(true).with_background_color((25,25,30,255)).with_devtools(true)
- .with_navigation_handler(|u|u.starts_with("https://")||u.starts_with("http://")||u=="about:blank")
+ .with_navigation_handler(|u|u.starts_with("https://")||u.starts_with("http://")||u.starts_with("about:")||u.starts_with("data:")||u.starts_with("blob:"))
  .with_on_page_load_handler(move|event,url|{match event{PageLoadEvent::Started=>{let _=e.send_event(Msg::Update(id,"nav_start",json!([key,url])));}PageLoadEvent::Finished=>{let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}}})
- .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let allow_popup=perms_popup.lock().map(|p|p.popups=="allow").unwrap_or(false);if allow_popup{return NewWindowResponse::Allow;}let _=b.send_event(Msg::Update(id,"popup",json!(url)));}NewWindowResponse::Deny})
+ .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let mode=perms_popup.lock().map(|p|p.popups.clone()).unwrap_or_else(|_|"ask".to_owned());if mode=="allow"{return NewWindowResponse::Allow;}if mode=="block"{return NewWindowResponse::Deny;}let _=b.send_event(Msg::Command(id,"open_here".into(),json!([key_popup,url])));}NewWindowResponse::Deny})
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
  .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||e.key==='Escape'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
  .with_ipc_handler(move|r|{if r.body().len()<140{if let Ok(data)=serde_json::from_str::<Value>(r.body()){if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
+ .with_initialization_script("try{window.open=function(u){if(u)window.location.href=u;return null;};document.addEventListener('click',function(e){if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a||a.hasAttribute('download'))return;var h=a.href||'';if((h.indexOf('http://')===0||h.indexOf('https://')===0)&&(a.getAttribute('target')||'').toLowerCase()==='_blank'){e.preventDefault();e.stopPropagation();window.location.href=h;}},true);}catch(err){}")
  .with_initialization_script(init).with_url(&url);
             if js_off {
                 builder = builder.with_javascript_disabled();
@@ -1082,6 +1114,7 @@ impl Browser {
         Ok(())
     }
     pub fn command(&mut self, cmd: &str, d: &Value, db: &Db) -> Result<()> {
+        self.ui_active = Instant::now();
         let text = d.as_str().unwrap_or("");
         let id = self.window.id();
         match cmd {
@@ -1110,6 +1143,23 @@ impl Browser {
             }
             "back" => {
                 self.go_back();
+            }
+            "open_here" => {
+                // Гарантированная загрузка перехваченного target=_blank /
+                // window.open в исходной вкладке (JS-перехватчик в странице
+                // обычно справляется сам — это железобетонный тыл в Rust).
+                let key = d[0].as_str().unwrap_or_default().to_owned();
+                let url = d[1].as_str().unwrap_or_default().to_owned();
+                if (url.starts_with("http://") || url.starts_with("https://"))
+                    && !key.is_empty()
+                {
+                    if let Some(p) = self.pages.get_mut(&key) {
+                        let _ = p.view.load_url(&url);
+                        p.url = url.clone();
+                        p.loading = Some((url.clone(), Instant::now()));
+                        let _ = p.view.focus();
+                    }
+                }
             }
             "reset_background" => {
                 // Сброс фона стартовой страницы: затираем пути/ссылки
