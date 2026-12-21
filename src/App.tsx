@@ -366,12 +366,14 @@ export default function App() {
     [profName, setProfName] = useState(""),
     [avatarDraft, setAvatarDraft] = useState(""),
     [loadOn, setLoadOn] = useState(false),
-    [loadFade, setLoadFade] = useState(false);
+    [loadFade, setLoadFade] = useState(false),
+    [loadStripe, setLoadStripe] = useState(false);
   const audio = useRef<HTMLAudioElement | null>(null),
     timer = useRef(0),
     bar = useRef<HTMLInputElement>(null),
     loadTimer = useRef(0),
     loadFadeTimer = useRef(0),
+    stripeTimer = useRef(0),
     removedDownloads = useRef<Set<string>>(new Set()),
     dragFrom = useRef<number | null>(null),
     [dragging, setDragging] = useState<number | null>(null),
@@ -381,6 +383,8 @@ export default function App() {
     current = p.tabs[p.active],
     url = current.url,
     open = (i: number) => {
+      // Интерфейс (☰, панели) спиннер загрузки не показывает никогда.
+      hideSpinner();
       // Меню ☰ гасим первой же строкой: любой раздел взаимоисключаем
       // с панелью 20 — она не может остаться поверх открытого окна.
       if (i !== 20) show(i);
@@ -409,25 +413,39 @@ export default function App() {
     else if ([13, 18, 21, 22, 23].includes(panel)) open(14);
     else open(-1);
   }
-  // Оверлей загрузки вместо тёмного экрана инициализации WebView:
-  // показывается мгновенно при старте навигации, плавно гаснет на
-  // Finished (нота location), страховочно — через 10 секунд.
-  function showLoading() {
+  // Загрузка внешнего сайта — и ничего больше: спиннер живёт только от
+  // нажатия Enter до PageLoadEvent::Started (потолок 400 мс), дальше
+  // страницу видно сразу, а догрузку ведёт тонкая полоса прогресса.
+  // Интерфейс (☰, панели, вкладки) индикаторы не включает никогда.
+  function showSpinner() {
     clearTimeout(loadFadeTimer.current);
     setLoadOn(true);
     requestAnimationFrame(() => setLoadFade(true));
     clearTimeout(loadTimer.current);
-    loadTimer.current = window.setTimeout(() => {
-      hideLoading();
-      if (native) send("reveal_page");
-    }, 10000);
+    loadTimer.current = window.setTimeout(hideSpinner, 400);
   }
-  function hideLoading() {
+  function hideSpinner() {
     clearTimeout(loadTimer.current);
     setLoadFade(false);
     clearTimeout(loadFadeTimer.current);
     loadFadeTimer.current = window.setTimeout(() => setLoadOn(false), 280);
   }
+  function showStripe() {
+    setLoadStripe(true);
+    clearTimeout(stripeTimer.current);
+    // Страховка на случай зависшей загрузки (Rust в это же окно покажет
+    // локальную заглушку по своему 15-секундному таймауту).
+    stripeTimer.current = window.setTimeout(() => setLoadStripe(false), 15000);
+  }
+  function hideStripe() {
+    clearTimeout(stripeTimer.current);
+    setLoadStripe(false);
+  }
+  // Смена вкладки — индикаторы гаснут мгновенно, без ожидания загрузок.
+  useEffect(() => {
+    hideSpinner();
+    hideStripe();
+  }, [p.active]);
   const info = (s: string) => {
     notify(s);
     clearTimeout(timer.current);
@@ -549,7 +567,8 @@ export default function App() {
       // Адрес совпадает с уже открытым: перезагружаем, а не «теряем» переход
       // (раньше состояние не менялось и эффект навигации не срабатывал).
       recordVisit(dest);
-      showLoading();
+      showSpinner();
+      showStripe();
       if (native) send("reload");
       else {
         window.open(dest, "_blank", "noopener,noreferrer");
@@ -574,7 +593,10 @@ export default function App() {
             ? current.next.slice(1)
             : [],
     };
-    if (dest.startsWith("http")) showLoading();
+    if (dest.startsWith("http")) {
+      showSpinner();
+      showStripe();
+    }
     update({ tabs: p.tabs.map((x) => (x === current ? t : x)) });
   }
   function full() {
@@ -714,9 +736,12 @@ export default function App() {
       } else if (k === "download_dir") {
         update({ downloadDir: d });
       } else if (k === "nav_start") {
-        // Rust: вкладка начала загрузку и временно спрятана — оверлей
-        // загрузки вместо тёмного фона инициализации WebView.
-        if (Array.isArray(d) && d[0] === current.id) showLoading();
+        // Rust: Started — сервер начал отдавать страницу. Спиннер гаснет
+        // сразу, вкладка уже видна; дальше работает только полоса.
+        if (Array.isArray(d) && d[0] === current.id) {
+          hideSpinner();
+          showStripe();
+        }
       } else if (k === "location") {
         // Локальные страницы (заглушка таймаута Rust, about:blank) адрес
         // вкладки не меняют: не уходим по ним в поиск по кругу.
@@ -729,9 +754,9 @@ export default function App() {
           return;
         if (d[0] === current.id && url && url !== d[1]) go(d[1]);
         else {
-          // Finished для текущей вкладки — гасим оверлей загрузки
-          // (редирект выше сам перезапускает его через go()).
-          if (d[0] === current.id) hideLoading();
+          // Finished для текущей вкладки — гасим полосу прогресса
+          // (редирект выше сам перезапускает индикацию через go()).
+          if (d[0] === current.id) hideStripe();
           if (d[0] !== current.id)
             update({
               tabs: p.tabs.map((t) => (t.id === d[0] ? { ...t, url: d[1] } : t)),
@@ -1056,7 +1081,8 @@ export default function App() {
           </button>
           {btn("Обновить", <I.RotateCw />, () => {
             if (url) {
-              showLoading();
+              showSpinner();
+              showStripe();
               send("reload");
             } else location.reload();
           })}
@@ -1289,14 +1315,16 @@ export default function App() {
           </>
         )}
       </main>
+      {loadStripe && (
+        <div className="loader-bar" style={{ top: p.bar ? 126 : 92 }}>
+          <i />
+        </div>
+      )}
       {loadOn && (
         <div
           className={"loader-overlay" + (loadFade ? " on" : "")}
           style={{ top: p.bar ? 126 : 92 }}
         >
-          <div className="loader-prog">
-            <i />
-          </div>
           <div className="loader-ring" />
           <div className="loader-text">Загрузка...</div>
         </div>

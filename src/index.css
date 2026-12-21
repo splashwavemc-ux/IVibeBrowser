@@ -815,15 +815,16 @@ output {
 .loader-overlay.on {
   opacity: 1;
 }
-.loader-prog {
-  position: absolute;
-  top: 0;
+.loader-bar {
+  position: fixed;
   left: 0;
   right: 0;
   height: 2px;
+  z-index: 950;
   overflow: hidden;
+  pointer-events: none;
 }
-.loader-prog i {
+.loader-bar i {
   position: absolute;
   top: 0;
   left: 0;
