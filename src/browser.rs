@@ -128,15 +128,15 @@ fn normalize_url(raw: &str, engine: &str) -> String {
 
 /// Локальная страница-заглушка при зависшей загрузке (таймаут 15 с):
 /// вместо бесконечного чёрного экрана — объяснение и кнопка «Обновить».
+const ERROR_PAGE_TEMPLATE: &str = r##"<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Не удалось загрузить страницу</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#191526;color:#e8e6f5;font-family:system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box}h1{font-size:22px;margin:0 0 10px}p{opacity:.75;margin:6px 0;overflow-wrap:anywhere}.url{color:#b599ff;opacity:1;font-size:14px}a.btn{display:inline-block;margin-top:18px;padding:10px 22px;border-radius:999px;background:#7c5cd6;color:#fff;text-decoration:none;font-size:15px}a.btn:hover{background:#9471eb}</style></head><body><div><h1>Не удалось загрузить страницу</h1><p class="url">__URL__</p><p>Сайт не ответил за 15 секунд. Проверьте соединение<br>или попробуйте загрузить страницу ещё раз.</p><a class="btn" href="__URL__">Обновить</a></div></body></html>"##;
 fn error_page(url: &str) -> String {
+    // Без format!: фигурные скобки CSS внутри format! ломают компиляцию.
     let esc = url
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;");
-    format!(
-        r##"<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Не удалось загрузить страницу</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#191526;color:#e8e6f5;font-family:system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box}h1{font-size:22px;margin:0 0 10px}p{opacity:.75;margin:6px 0;overflow-wrap:anywhere}.url{color:#b599ff;opacity:1;font-size:14px}a.btn{display:inline-block;margin-top:18px;padding:10px 22px;border-radius:999px;background:#7c5cd6;color:#fff;text-decoration:none;font-size:15px}a.btn:hover{background:#9471eb}</style></head><body><div><h1>Не удалось загрузить страницу</h1><p class="url">{esc}</p><p>Сайт не ответил за 15 секунд. Проверьте соединение<br>или попробуйте загрузить страницу ещё раз.</p><a class="btn" href="{esc}">Обновить</a></div></body></html>"##
-    )
+    ERROR_PAGE_TEMPLATE.replace("__URL__", &esc)
 }
 
 pub struct Browser {
@@ -349,6 +349,30 @@ impl Browser {
             let _ = proxy.send_event(Msg::Update(id, "nav_timeout", json!([key, url])));
         });
     }
+    /// Перезагрузка активной страницы. Если сейчас показана локальная
+    /// заглушка таймаута (about:blank), reload() перегрузил бы её саму —
+    /// вместо этого заново грузим целевой адрес страницы.
+    pub fn reload_current(&mut self) -> Result<()> {
+        let retry = self.pages.get(&self.current).and_then(|p| {
+            let cur = p.view.url().ok()?;
+            let local = cur.is_empty()
+                || cur == "about:blank"
+                || cur.starts_with("splashwave://");
+            local.then(|| p.url.clone())
+        });
+        if let Some(u) = retry.filter(|u| !u.is_empty()) {
+            if let Some(p) = self.pages.get_mut(&self.current) {
+                p.view.load_url(&u)?;
+                p.loading = Some((u, Instant::now()));
+            }
+            return Ok(());
+        }
+        match self.pages.get(&self.current) {
+            Some(p) => p.view.reload()?,
+            None => self.ui.reload()?,
+        }
+        Ok(())
+    }
     fn view(&mut self, s: View) -> Result<()> {
         self.top = s.top;
         self.menu_open = s.menu_open;
@@ -552,7 +576,7 @@ impl Browser {
                 let ids: Option<Vec<String>> = d["ids"].as_array().map(|a| {
                     a.iter()
                         .filter_map(Value::as_str)
-                        .map(str::to_owned)
+                        .map(|s: &str| s.to_owned())
                         .collect()
                 });
                 if let Some(ids) = ids.filter(|v| !v.is_empty()) {
