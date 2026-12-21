@@ -48,10 +48,6 @@ struct Page {
     /// Идёт загрузка: (целевой URL, момент старта). По ней таймаут отсекает
     /// зависшие навигации и показывает локальную заглушку.
     loading: Option<(String, Instant)>,
-    /// Навигация уже закоммитилась (пришёл PageLoadEvent::Started):
-    /// вкладку можно показывать — страница рисуется прогрессивно,
-    /// догрузку показывает только тонкая полоса прогресса фронта.
-    started: bool,
 }
 
 /// Железобетонная нормализация адреса на стороне Rust (страховка к фронтовой):
@@ -581,10 +577,7 @@ impl Browser {
         };
         for (id, p) in self.pages.iter_mut() {
             let is_current = id == &self.current;
-            // До Started вкладку не показываем (фронт в это мгновение
-            // держит краткий спиннер); после Started — видна и рисуется
-            // прогрессивно, загрузку дальше ведёт только полоса прогресса.
-            let _ = p.view.set_visible(is_current && (p.loading.is_none() || p.started));
+            let _ = p.view.set_visible(is_current);
             if is_current {
                 let _ = p.view.set_bounds(bounds(&self.window, self.top, shrink));
             }
@@ -721,25 +714,18 @@ impl Browser {
                 return;
             }
             let (key, url) = (key.to_owned(), url.to_owned());
-            let is_current = key == self.current;
             let known = self
                 .pages
                 .get_mut(&key)
                 .map(|p| {
                     p.loading = Some((url.clone(), Instant::now()));
-                    // Started: страница начала отдаваться — вкладку сразу
-                    // показываем (прогрессивный рендер); спиннер на фронте
-                    // гаснет по этой же ноте, дальше работает полоса.
-                    p.started = true;
-                    if is_current {
-                        let _ = p.view.set_visible(true);
-                    }
                     true
                 })
                 .unwrap_or(false);
             if known {
                 self.arm_nav_timeout(&key, &url);
-                // Нота фронту: показать оверлей загрузки для этой вкладки.
+                // Нота фронту: Started — полоса загрузки бежит к 75%.
+                // Вкладку здесь не трогаем: она видна с самой навигации.
                 let _ = self.ui.evaluate_script(&format!(
                     "window.eventSplashWaveMC?.({},{d})",
                     json!("nav_start")
@@ -759,9 +745,13 @@ impl Browser {
                     .unwrap_or(false);
                 if stuck {
                     p.loading = None;
-                    p.started = false;
                     // p.url не меняем: в адресной строке и JS остаётся целевой URL.
                     let _ = p.view.load_html(&error_page(url));
+                    // Нота фронту: загрузка прервана таймаутом — полосу в 100%.
+                    let _ = self.ui.evaluate_script(&format!(
+                        "window.eventSplashWaveMC?.({},{d})",
+                        json!("nav_error")
+                    ));
                 }
             }
             return;
@@ -780,12 +770,6 @@ impl Browser {
             };
             if local || page.loading.as_ref().map(|(u, _)| u == url).unwrap_or(false) {
                 page.loading = None;
-                page.started = false;
-            }
-            if page.loading.is_none() && key == self.current {
-                // Загрузка завершена (или это локальная заглушка) —
-                // показываем вкладку поверх оверлея загрузки.
-                let _ = page.view.set_visible(true);
             }
             if local {
                 return;
@@ -867,7 +851,6 @@ impl Browser {
             if let Some(p) = self.pages.get_mut(&self.current) {
                 p.view.load_url(&u)?;
                 p.loading = Some((u, Instant::now()));
-                p.started = false;
             }
             return Ok(());
         }
@@ -931,7 +914,6 @@ impl Browser {
                 let _ = p.view.set_visible(true);
                 let _ = p.view.set_bounds(bounds(&self.window, self.top, 0.));
                 p.loading = None;
-                p.started = false;
             }
             self.update_layout();
         }
@@ -943,7 +925,6 @@ impl Browser {
                 p.view.load_url(&url)?;
                 p.url = url.clone();
                 p.loading = Some((url.clone(), Instant::now()));
-                p.started = false;
             }
         } else {
             let id = self.window.id();
@@ -978,7 +959,6 @@ impl Browser {
                     url,
                     inc: self.private || s.inc,
                     loading,
-                    started: false,
                 },
             );
         }
@@ -1113,14 +1093,6 @@ impl Browser {
             }
             "back" => {
                 self.go_back();
-            }
-            "reveal_page" => {
-                // Страховочный показ вкладки: фронт не дождался Finished
-                // за 10 секунд и убрал оверлей — тёмный экран не должен
-                // остаться висеть поверх недогруженной страницы.
-                if let Some(p) = self.pages.get(&self.current) {
-                    let _ = p.view.set_visible(true);
-                }
             }
             "reset_background" => {
                 // Сброс фона стартовой страницы: затираем пути/ссылки

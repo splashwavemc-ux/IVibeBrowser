@@ -365,14 +365,11 @@ export default function App() {
     [confirmHist, setConfirmHist] = useState(false),
     [profName, setProfName] = useState(""),
     [avatarDraft, setAvatarDraft] = useState(""),
-    [loadOn, setLoadOn] = useState(false),
-    [loadFade, setLoadFade] = useState(false),
-    [loadStripe, setLoadStripe] = useState(false);
+    [stripeOn, setStripeOn] = useState(false),
+    [stripePct, setStripePct] = useState(0);
   const audio = useRef<HTMLAudioElement | null>(null),
     timer = useRef(0),
     bar = useRef<HTMLInputElement>(null),
-    loadTimer = useRef(0),
-    loadFadeTimer = useRef(0),
     stripeTimer = useRef(0),
     removedDownloads = useRef<Set<string>>(new Set()),
     dragFrom = useRef<number | null>(null),
@@ -383,8 +380,6 @@ export default function App() {
     current = p.tabs[p.active],
     url = current.url,
     open = (i: number) => {
-      // Интерфейс (☰, панели) спиннер загрузки не показывает никогда.
-      hideSpinner();
       // Меню ☰ гасим первой же строкой: любой раздел взаимоисключаем
       // с панелью 20 — она не может остаться поверх открытого окна.
       if (i !== 20) show(i);
@@ -413,38 +408,28 @@ export default function App() {
     else if ([13, 18, 21, 22, 23].includes(panel)) open(14);
     else open(-1);
   }
-  // Загрузка внешнего сайта — и ничего больше: спиннер живёт только от
-  // нажатия Enter до PageLoadEvent::Started (потолок 400 мс), дальше
-  // страницу видно сразу, а догрузку ведёт тонкая полоса прогресса.
-  // Интерфейс (☰, панели, вкладки) индикаторы не включает никогда.
-  function showSpinner() {
-    clearTimeout(loadFadeTimer.current);
-    setLoadOn(true);
-    requestAnimationFrame(() => setLoadFade(true));
-    clearTimeout(loadTimer.current);
-    loadTimer.current = window.setTimeout(hideSpinner, 400);
-  }
-  function hideSpinner() {
-    clearTimeout(loadTimer.current);
-    setLoadFade(false);
-    clearTimeout(loadFadeTimer.current);
-    loadFadeTimer.current = window.setTimeout(() => setLoadOn(false), 280);
-  }
-  function showStripe() {
-    setLoadStripe(true);
+  // Индикатор загрузки — строго как в Chrome: сайт виден с первой
+  // миллисекунды (никаких оверлеев/спиннеров поверх страницы), работает
+  // только тонкая (2px) полоса под адресной строкой: на Started — к 75%
+  // за 300 мс, на Finished — добегает до 100% и гаснет за 150 мс.
+  function startStripe() {
     clearTimeout(stripeTimer.current);
-    // Страховка на случай зависшей загрузки (Rust в это же окно покажет
-    // локальную заглушку по своему 15-секундному таймауту).
-    stripeTimer.current = window.setTimeout(() => setLoadStripe(false), 15000);
+    setStripePct(0);
+    setStripeOn(true);
+    requestAnimationFrame(() => setStripePct(75));
+    // Страховка только от потерянного Finished (обычно гасят Finished
+    // или нота nav_error от 15-секундного таймаута Rust).
+    stripeTimer.current = window.setTimeout(() => setStripeOn(false), 15000);
   }
-  function hideStripe() {
+  function finishStripe() {
     clearTimeout(stripeTimer.current);
-    setLoadStripe(false);
+    setStripePct(100);
+    stripeTimer.current = window.setTimeout(() => setStripeOn(false), 160);
   }
-  // Смена вкладки — индикаторы гаснут мгновенно, без ожидания загрузок.
+  // Смена вкладки — полоса гаснет мгновенно (принадлежала прошлой вкладке).
   useEffect(() => {
-    hideSpinner();
-    hideStripe();
+    clearTimeout(stripeTimer.current);
+    setStripeOn(false);
   }, [p.active]);
   const info = (s: string) => {
     notify(s);
@@ -567,8 +552,7 @@ export default function App() {
       // Адрес совпадает с уже открытым: перезагружаем, а не «теряем» переход
       // (раньше состояние не менялось и эффект навигации не срабатывал).
       recordVisit(dest);
-      showSpinner();
-      showStripe();
+      startStripe();
       if (native) send("reload");
       else {
         window.open(dest, "_blank", "noopener,noreferrer");
@@ -593,10 +577,7 @@ export default function App() {
             ? current.next.slice(1)
             : [],
     };
-    if (dest.startsWith("http")) {
-      showSpinner();
-      showStripe();
-    }
+    if (dest.startsWith("http")) startStripe();
     update({ tabs: p.tabs.map((x) => (x === current ? t : x)) });
   }
   function full() {
@@ -736,12 +717,11 @@ export default function App() {
       } else if (k === "download_dir") {
         update({ downloadDir: d });
       } else if (k === "nav_start") {
-        // Rust: Started — сервер начал отдавать страницу. Спиннер гаснет
-        // сразу, вкладка уже видна; дальше работает только полоса.
-        if (Array.isArray(d) && d[0] === current.id) {
-          hideSpinner();
-          showStripe();
-        }
+        // Rust: Started — сервер начал отдавать страницу: полоса к 75%.
+        if (Array.isArray(d) && d[0] === current.id) startStripe();
+      } else if (k === "nav_error") {
+        // Rust: таймаут загрузки, показана локальная заглушка — полосу в 100%.
+        if (Array.isArray(d) && d[0] === current.id) finishStripe();
       } else if (k === "location") {
         // Локальные страницы (заглушка таймаута Rust, about:blank) адрес
         // вкладки не меняют: не уходим по ним в поиск по кругу.
@@ -754,9 +734,9 @@ export default function App() {
           return;
         if (d[0] === current.id && url && url !== d[1]) go(d[1]);
         else {
-          // Finished для текущей вкладки — гасим полосу прогресса
-          // (редирект выше сам перезапускает индикацию через go()).
-          if (d[0] === current.id) hideStripe();
+          // Finished для текущей вкладки — полоса добегает до 100%
+          // (редирект выше сам перезапускает её через go()).
+          if (d[0] === current.id) finishStripe();
           if (d[0] !== current.id)
             update({
               tabs: p.tabs.map((t) => (t.id === d[0] ? { ...t, url: d[1] } : t)),
@@ -1081,8 +1061,7 @@ export default function App() {
           </button>
           {btn("Обновить", <I.RotateCw />, () => {
             if (url) {
-              showSpinner();
-              showStripe();
+              startStripe();
               send("reload");
             } else location.reload();
           })}
@@ -1315,18 +1294,14 @@ export default function App() {
           </>
         )}
       </main>
-      {loadStripe && (
+      {stripeOn && (
         <div className="loader-bar" style={{ top: p.bar ? 126 : 92 }}>
-          <i />
-        </div>
-      )}
-      {loadOn && (
-        <div
-          className={"loader-overlay" + (loadFade ? " on" : "")}
-          style={{ top: p.bar ? 126 : 92 }}
-        >
-          <div className="loader-ring" />
-          <div className="loader-text">Загрузка...</div>
+          <i
+            style={{
+              width: `${stripePct}%`,
+              transitionDuration: stripePct >= 100 ? "150ms" : "300ms",
+            }}
+          />
         </div>
       )}
       {panel >= 0 && (
