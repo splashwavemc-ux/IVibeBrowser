@@ -2,11 +2,59 @@ use crate::{Msg, Proxy};
 use anyhow::{Result, bail};
 use serde_json::json;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tao::window::WindowId;
 use tokio::{io::AsyncWriteExt, sync::watch};
+
+/// Чистое имя файла с расширением для интерфейса (полный путь остаётся
+/// только внутри как ключ записи и для открытия файла).
+pub fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Открывает файл программой по умолчанию (установка .exe/.msi тоже сюда).
+pub fn open_path(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path.to_string_lossy()])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+/// Показывает файл в папке, подсветив его (Проводник / Finder; на Linux —
+/// открывает родительскую папку).
+pub fn reveal_path(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").args(["-R"]).arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(dir) = path.parent() {
+            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        }
+    }
+}
+
 pub fn start(
     url: &str,
     id: WindowId,
@@ -26,12 +74,20 @@ pub fn start(
     };
     let name = path.display().to_string();
     let label = name.clone();
+    let short = display_name(&path);
+    let done_path = path.clone();
     let (tx, mut pause) = watch::channel(false);
     tokio::spawn(async move {
-        let report = |s: String| {
-            let _ = proxy.send_event(Msg::Update(id, "download", json!([label, s])));
+        // Во фронтенд уходит карточка: полный путь — только ключ,
+        // name — короткое имя файла, size — скачано байт (по ходу загрузки).
+        let report = |status: String, size: Option<u64>| {
+            let _ = proxy.send_event(Msg::Update(
+                id,
+                "download",
+                json!({"path": label, "name": short, "size": size, "status": status}),
+            ));
         };
-        report("Подключение".into());
+        report("Подключение".into(), None);
         let result: Result<()> = async {
             let mut response = reqwest::get(remote).await?.error_for_status()?;
             let total = response.content_length();
@@ -51,7 +107,7 @@ pub fn start(
                     bail!("Остановлено")
                 }
                 while *pause.borrow_and_update() {
-                    report("Пауза".into());
+                    report("Пауза".into(), Some(count));
                     pause.changed().await?;
                     time = Instant::now();
                     prev = count;
@@ -67,7 +123,7 @@ pub fn start(
                         || format!("{} КБ", count / 1024),
                         |n| format!("{}%", count * 100 / n.max(1)),
                     );
-                    report(format!("{size} · {speed:.0} КБ/с"));
+                    report(format!("{size} · {speed:.0} КБ/с"), Some(count));
                     prev = count;
                     time = Instant::now()
                 }
@@ -78,10 +134,18 @@ pub fn start(
             Ok(())
         }
         .await;
-        report(match result {
-            Ok(_) => "Готово".into(),
-            Err(e) => format!("Ошибка: {e}"),
-        });
+        let done_size = if result.is_ok() {
+            std::fs::metadata(&done_path).ok().map(|m| m.len())
+        } else {
+            None
+        };
+        report(
+            match result {
+                Ok(_) => "Готово".into(),
+                Err(e) => format!("Ошибка: {e}"),
+            },
+            done_size,
+        );
     });
     Ok(Some((name, tx)))
 }

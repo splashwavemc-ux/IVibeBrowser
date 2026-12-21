@@ -450,6 +450,23 @@ impl Browser {
                     job.send_modify(|v| *v = !*v)
                 }
             }
+            "cancel_download" => {
+                // Удаление записи из списка: роняем отправителя —
+                // загрузка остановится на следующей итерации цикла.
+                self.jobs.remove(text);
+            }
+            "open_file" => {
+                let path = std::path::Path::new(text);
+                if path.is_file() {
+                    download::open_path(path);
+                }
+            }
+            "reveal_file" => {
+                let path = std::path::Path::new(text);
+                if path.exists() {
+                    download::reveal_path(path);
+                }
+            }
             "clear" => {
                 if let Some(p) = self.pages.values().next() {
                     p.view.clear_all_browsing_data()?;

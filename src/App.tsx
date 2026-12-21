@@ -100,6 +100,35 @@ const fresh = (inc = false) => ({
 });
 type Tab = ReturnType<typeof fresh>;
 type Hist = { id: number; url: string; ts: number };
+type DL = { name: string; size: number | null; status: string };
+const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
+function fmtSize(n: number): string {
+  if (n < 1024) return n + " Б";
+  if (n < 1048576) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + " КБ";
+  return (n / 1048576).toFixed(1) + " МБ";
+}
+function fileKind(name: string) {
+  const ext = name.toLowerCase().split(".").pop() || "";
+  const has = (a: string[]) => a.includes(ext);
+  if (has(["zip", "rar", "7z", "tar", "gz", "bz2", "xz"]))
+    return { Icon: I.FileArchive, label: "Архив", color: "#e8a33d" };
+  if (has(["exe", "msi", "dmg", "pkg", "deb", "rpm", "apk", "bat", "com"]))
+    return { Icon: I.AppWindow, label: "Приложение", color: "#7dd3fc" };
+  if (has(["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif"]))
+    return { Icon: I.FileImage, label: "Изображение", color: "#86efac" };
+  if (has(["mp4", "mkv", "webm", "mov", "avi", "wmv"]))
+    return { Icon: I.FileVideo, label: "Видео", color: "#f0abfc" };
+  if (has(["mp3", "wav", "ogg", "flac", "m4a", "aac"]))
+    return { Icon: I.FileAudio, label: "Аудио", color: "#fdba74" };
+  if (ext === "pdf") return { Icon: I.FileText, label: "PDF", color: "#fca5a5" };
+  if (has(["doc", "docx", "odt", "rtf", "txt", "md"]))
+    return { Icon: I.FileText, label: "Документ", color: "#93c5fd" };
+  if (has(["xls", "xlsx", "csv", "ods"]))
+    return { Icon: I.FileSpreadsheet, label: "Таблица", color: "#6ee7b7" };
+  if (has(["js", "ts", "rs", "py", "html", "css", "json", "xml", "sh"]))
+    return { Icon: I.CodeXml, label: "Код", color: "#a5b4fc" };
+  return { Icon: I.File, label: "Файл", color: "#c4b5fd" };
+}
 function normalizeHistory(raw: any): Hist[] {
   if (!Array.isArray(raw)) return [];
   const out: Hist[] = [];
@@ -112,7 +141,7 @@ function normalizeHistory(raw: any): Hist[] {
   return out.slice(0, 1500);
 }
 const initial = {
-  completed: {} as Record<string, string>,
+  completed: {} as Record<string, DL>,
   brand: "Orbit",
   engine: "Google",
   sites,
@@ -265,6 +294,19 @@ export default function App() {
     };
     delete merged.ai; // поле «Адрес ИИ-помощника» удалено
     merged.history = normalizeHistory(merged.history);
+    const comp: Record<string, DL> = {};
+    if (merged.completed && typeof merged.completed === "object")
+      for (const [path, v] of Object.entries<any>(merged.completed)) {
+        if (v && typeof v === "object")
+          comp[path] = {
+            name:
+              typeof v.name === "string" && v.name ? v.name : baseName(path),
+            size: typeof v.size === "number" ? v.size : null,
+            status: typeof v.status === "string" ? v.status : "Готово",
+          };
+        else comp[path] = { name: baseName(path), size: null, status: "Готово" };
+      }
+    merged.completed = comp;
     if (!Array.isArray(merged.rgbColors) || merged.rgbColors.length < 3)
       merged.rgbColors = [...initial.rgbColors];
     merged.tabs = (
@@ -287,7 +329,7 @@ export default function App() {
     [zoom, scale] = useState(100),
     [closed, store] = useState<Tab[]>([]),
     [mini, minimize] = useState(false),
-    [downloads, files] = useState<Record<string, string>>(p.completed),
+    [downloads, files] = useState<Record<string, DL>>(p.completed),
     [period, range] = useState(0),
     [clear, select] = useState([true, false, false]),
     [awake, status] = useState<string[]>([]),
@@ -298,6 +340,7 @@ export default function App() {
     timer = useRef(0),
     bar = useRef<HTMLInputElement>(null),
     returnTo = useRef<{ panel: number; active: number } | null>(null),
+    removedDownloads = useRef<Set<string>>(new Set()),
     current = p.tabs[p.active],
     url = current.url,
     open = (i: number) => {
@@ -353,6 +396,20 @@ export default function App() {
       tab(closed[0]);
       store(closed.slice(1));
     } else info("Нет закрытых вкладок");
+  }
+  function removeDownload(path: string) {
+    removedDownloads.current.add(path);
+    if (native) send("cancel_download", path);
+    files((old) => {
+      const n = { ...old };
+      delete n[path];
+      return n;
+    });
+    set((old) => {
+      const c = { ...old.completed };
+      delete c[path];
+      return { ...old, completed: c };
+    });
   }
   function go(s: string, dir = 0) {
     if (!s.trim() && !dir) return;
@@ -520,11 +577,20 @@ export default function App() {
         pending.delete(d[0]);
       } else if (k === "popup") tab({ ...fresh(), url: d });
       else if (k === "download") {
-        files((old) => ({ ...old, [d[0]]: d[1] }));
-        if (d[1] === "Готово")
+        const key: string = Array.isArray(d) ? d[0] : d.path;
+        if (!key || removedDownloads.current.has(key)) return;
+        const rec: DL = Array.isArray(d)
+          ? { name: baseName(d[0]), size: null, status: d[1] }
+          : {
+              name: d.name || baseName(d.path),
+              size: typeof d.size === "number" ? d.size : null,
+              status: d.status || "",
+            };
+        files((old) => ({ ...old, [key]: rec }));
+        if (rec.status === "Готово")
           set((old) => ({
             ...old,
-            completed: { ...old.completed, [d[0]]: d[1] },
+            completed: { ...old.completed, [key]: rec },
           }));
       } else if (k === "location") {
         if (d[0] === current.id && url && url !== d[1]) go(d[1]);
@@ -1053,14 +1119,70 @@ export default function App() {
                     >
                       Скачать
                     </button>
-                    {Object.entries(downloads).map(([s, d]) => (
-                      <button key={s} onClick={() => send("pause", s)}>
-                        {s} · {d}
-                      </button>
-                    ))}
+                    {Object.entries(downloads).map(([path, dl]) => {
+                      const kind = fileKind(dl.name);
+                      const done = dl.status === "Готово";
+                      return (
+                        <div className="dlcard" key={path}>
+                          <span
+                            className="dl-ico"
+                            style={{
+                              color: kind.color,
+                              background: kind.color + "22",
+                            }}
+                            title={kind.label}
+                          >
+                            <kind.Icon />
+                          </span>
+                          <div className="dl-main">
+                            <strong title={path}>{dl.name}</strong>
+                            <small>
+                              {kind.label}
+                              {dl.size !== null ? " · " + fmtSize(dl.size) : ""} ·{" "}
+                              {dl.status}
+                            </small>
+                          </div>
+                          <div className="dl-btns">
+                            {done ? (
+                              <>
+                                <button
+                                  title="Открыть файл"
+                                  onClick={() => send("open_file", path)}
+                                >
+                                  <I.FolderOpen /> Открыть
+                                </button>
+                                <button
+                                  title="Показать в папке"
+                                  onClick={() => send("reveal_file", path)}
+                                >
+                                  <I.Folder /> В папке
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                title="Пауза / продолжить"
+                                onClick={() => send("pause", path)}
+                              >
+                                {dl.status === "Пауза" ? (
+                                  <I.Play />
+                                ) : (
+                                  <I.Pause />
+                                )}
+                              </button>
+                            )}
+                            <button
+                              title="Удалить запись"
+                              onClick={() => removeDownload(path)}
+                            >
+                              <I.Trash2 />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                     <small>
                       {Object.keys(downloads).length
-                        ? "Нажмите на активную загрузку для паузы или продолжения"
+                        ? "Нажмите паузу на активной загрузке, чтобы поставить на паузу или продолжить"
                         : "Загрузок пока нет"}
                     </small>
                   </>
