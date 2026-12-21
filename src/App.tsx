@@ -542,6 +542,7 @@ export default function App() {
       script: p.script,
       css: p.css,
       zoom,
+      engine: engines[p.engine] || engines.Google,
     });
   }, [
     current.id,
@@ -553,6 +554,7 @@ export default function App() {
     p.css,
     panel,
     zoom,
+    p.engine,
   ]);
   useEffect(() => {
     if (panel === 12) send("tasks");
@@ -586,6 +588,15 @@ export default function App() {
             completed: { ...old.completed, [key]: rec },
           }));
       } else if (k === "location") {
+        // Локальные страницы (заглушка таймаута Rust, about:blank) адрес
+        // вкладки не меняют: не уходим по ним в поиск по кругу.
+        if (
+          typeof d[1] !== "string" ||
+          !d[1] ||
+          d[1] === "about:blank" ||
+          d[1].startsWith("splashwave://")
+        )
+          return;
         if (d[0] === current.id && url && url !== d[1]) go(d[1]);
         else if (d[0] !== current.id)
           update({

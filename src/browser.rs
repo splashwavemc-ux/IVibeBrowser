@@ -33,30 +33,65 @@ struct View {
     inc: bool,
     #[serde(default)]
     menu_open: bool,
+    #[serde(default)]
+    engine: String,
 }
 struct Page {
     view: WebView,
     last: Instant,
     url: String,
     inc: bool,
+    /// Идёт загрузка: (целевой URL, момент старта). По ней таймаут отсекает
+    /// зависшие навигации и показывает локальную заглушку.
+    loading: Option<(String, Instant)>,
 }
 
-/// Строгая нормализация адреса (страховка на стороне Rust; основная — во фронтенде):
-/// домен без протокола → https:// (localhost и IP-литералы → http://),
-/// строка с пробелами или без точки → поисковый запрос Google через urlencoding.
-fn normalize_url(raw: &str) -> String {
+/// Железобетонная нормализация адреса на стороне Rust (страховка к фронтовой):
+/// trim по краям; пусто или голый протокол без хоста → "" (load_url("") запрещён —
+/// WebView2 уходит в чёрный экран); http/https как есть (схема — к нижнему регистру);
+/// localhost и IP-литералы → http://, прочие домены → https://;
+/// пробелы внутри или не-домен → поисковый запрос выбранного движка через urlencoding.
+fn normalize_url(raw: &str, engine: &str) -> String {
     let s = raw.trim();
     if s.is_empty() {
         return String::new();
     }
+    let engine = if engine.starts_with("https://") && !engine.chars().any(char::is_whitespace) {
+        engine
+    } else {
+        "https://www.google.com/search?q="
+    };
+    let search = |q: &str| format!("{engine}{}", urlencoding::encode(q));
+    // Пробел внутри строки: валидный URL пробелов не содержит — это поиск.
+    // (Раньше "https://example.com/a b" уходила в load_url как есть.)
+    if s.chars().any(char::is_whitespace) {
+        return search(s);
+    }
     let low = s.to_ascii_lowercase();
-    if low.starts_with("https://") || low.starts_with("http://") {
-        return s.to_owned();
+    for scheme in ["https://", "http://"] {
+        if low.starts_with(scheme) {
+            let rest = &s[scheme.len()..];
+            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+            // Голый протокол без хоста ("https://") никуда не ведёт:
+            // load_url туда — прямой путь в чёрный экран WebView2.
+            return if host.is_empty() {
+                String::new()
+            } else {
+                format!("{scheme}{rest}")
+            };
+        }
     }
     let no_scheme = s.strip_prefix("//").unwrap_or(s);
-    let host = no_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    let host_only = host.split(':').next().unwrap_or(host);
-    let host_only = host_only.trim_matches(|c| c == '[' || c == ']');
+    let authority = no_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    // Хост из authority: у "[::1]:8080" хост — "::1", порт и путь отбрасываем.
+    let host_only = if authority.starts_with('[') {
+        match authority.find(']') {
+            Some(i) => &authority[1..i],
+            None => authority,
+        }
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
     let lower = host_only.to_ascii_lowercase();
     let is_local = lower == "localhost"
         || lower == "127.0.0.1"
@@ -77,14 +112,12 @@ fn normalize_url(raw: &str) -> String {
                 && p.parse::<u32>().map(|n| n <= 255).unwrap_or(false)
         });
     let looks_domain = (host_only.contains('.') || is_local || is_ip)
+        && !host_only.is_empty()
         && host_only
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "-.[]:".contains(c));
-    if s.chars().any(char::is_whitespace) || !looks_domain {
-        return format!(
-            "https://www.google.com/search?q={}",
-            urlencoding::encode(s)
-        );
+    if !looks_domain {
+        return search(s);
     }
     format!(
         "{}://{}",
@@ -92,6 +125,20 @@ fn normalize_url(raw: &str) -> String {
         no_scheme
     )
 }
+
+/// Локальная страница-заглушка при зависшей загрузке (таймаут 15 с):
+/// вместо бесконечного чёрного экрана — объяснение и кнопка «Обновить».
+fn error_page(url: &str) -> String {
+    let esc = url
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+    format!(
+        r##"<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Не удалось загрузить страницу</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#191526;color:#e8e6f5;font-family:system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box}h1{font-size:22px;margin:0 0 10px}p{opacity:.75;margin:6px 0;overflow-wrap:anywhere}.url{color:#b599ff;opacity:1;font-size:14px}a.btn{display:inline-block;margin-top:18px;padding:10px 22px;border-radius:999px;background:#7c5cd6;color:#fff;text-decoration:none;font-size:15px}a.btn:hover{background:#9471eb}</style></head><body><div><h1>Не удалось загрузить страницу</h1><p class="url">{esc}</p><p>Сайт не ответил за 15 секунд. Проверьте соединение<br>или попробуйте загрузить страницу ещё раз.</p><a class="btn" href="{esc}">Обновить</a></div></body></html>"##
+    )
+}
+
 pub struct Browser {
     pages: HashMap<String, Page>,
     ui: WebView,
@@ -129,7 +176,7 @@ fn bounds(win: &Window, top: u32, menu_open: bool) -> Rect {
     };
     Rect {
         position: LogicalPosition::new(0, top).into(),
-        size: LogicalSize::new(width, s.height.saturating_sub(top).max(1)).into(),
+        size: LogicalSize::new(width.max(1), s.height.saturating_sub(top).max(1)).into(),
     }
 }
 fn decode(src: &str) -> Result<Vec<u8>> {
@@ -200,10 +247,11 @@ impl Browser {
         b.update_layout();
         Ok(b)
     }
-    // Единственное место управления видимостью tab_webview.
-    // is_modal_open — единственный источник истины: другие вызовы
-    // set_visible в коде запрещены, чтобы нельзя было случайно
-    // показать страницу поверх внутренних панелей.
+    // set_visible(false) живёт только здесь; is_modal_open — единственный
+    // источник истины. Единственное исключение — явный set_visible(true)
+    // в начале навигации в view(): перед load_url страница гарантированно
+    // поднимается на передний план, после чего update_layout() здесь
+    // повторно подтверждает видимость и геометрию.
     pub fn update_layout(&mut self) {
         let _ = self.ui.set_bounds(bounds(&self.window, 0, false));
         for (id, p) in self.pages.iter_mut() {
@@ -223,12 +271,60 @@ impl Browser {
             .retain(|k, v| k == &self.current || v.last.elapsed() < self.timeout)
     }
     pub fn receive(&mut self, k: &str, d: Value) {
+        if k == "nav_start" {
+            // Старт навигации вкладки: запоминаем (url, момент) и взводим
+            // таймаут — зависшая загрузка не должна висеть чёрным экраном.
+            let (Some(key), Some(url)) = (d[0].as_str(), d[1].as_str()) else {
+                return;
+            };
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return;
+            }
+            let (key, url) = (key.to_owned(), url.to_owned());
+            let known = self.pages.get_mut(&key).map(|p| {
+                p.loading = Some((url.clone(), Instant::now()));
+                true
+            }).unwrap_or(false);
+            if known {
+                self.arm_nav_timeout(&key, &url);
+            }
+            return;
+        }
+        if k == "nav_timeout" {
+            let (Some(key), Some(url)) = (d[0].as_str(), d[1].as_str()) else {
+                return;
+            };
+            if let Some(p) = self.pages.get_mut(key) {
+                let stuck = p
+                    .loading
+                    .as_ref()
+                    .map(|(u, t)| u == url && t.elapsed() >= Duration::from_secs(15))
+                    .unwrap_or(false);
+                if stuck {
+                    p.loading = None;
+                    // p.url не меняем: в адресной строке и JS остаётся целевой URL.
+                    let _ = p.view.load_html(&error_page(url));
+                }
+            }
+            return;
+        }
         if k == "location" {
             let Some(key) = d[0].as_str() else { return };
+            let Some(url) = d[1].as_str() else { return };
+            // Локальные переходы (заглушка таймаута, about:blank) — не адреса
+            // для JS: иначе фронт ушёл бы по ним в поиск по кругу.
+            let local = url.is_empty()
+                || url == "about:blank"
+                || url.starts_with("splashwave://");
             let Some(page) = self.pages.get_mut(key) else {
                 return;
             };
-            let Some(url) = d[1].as_str() else { return };
+            if local || page.loading.as_ref().map(|(u, _)| u == url).unwrap_or(false) {
+                page.loading = None;
+            }
+            if local {
+                return;
+            }
             if page.view.url().ok().as_deref() != Some(url) {
                 return;
             }
@@ -237,6 +333,17 @@ impl Browser {
         let _ = self
             .ui
             .evaluate_script(&format!("window.eventSplashWaveMC?.({},{d})", json!(k)));
+    }
+    /// Взводит таймаут загрузки: через 15 секунд шлёт nav_timeout в event loop,
+    /// который покажет локальную заглушку, если страница так и не загрузилась.
+    fn arm_nav_timeout(&self, key: &str, url: &str) {
+        let proxy = self.proxy.clone();
+        let id = self.window.id();
+        let (key, url) = (key.to_owned(), url.to_owned());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let _ = proxy.send_event(Msg::Update(id, "nav_timeout", json!([key, url])));
+        });
     }
     fn view(&mut self, s: View) -> Result<()> {
         self.top = s.top;
@@ -251,27 +358,46 @@ impl Browser {
             }
         }
         self.pages.retain(|k, _| s.ids.contains(k));
-        let url = normalize_url(&s.url);
-        self.current = s.id;
-        // Навигация на другой URL сбрасывает модальное состояние.
+        let url = normalize_url(&s.url, &s.engine);
+        self.current = s.id.clone();
+        // Настоящая навигация (новый URL или страницы ещё нет — переход
+        // со стартовой страницы на внешний сайт) железно сбрасывает
+        // модальные режимы: страница обязана подняться на передний план,
+        // иначе поверх настроек останется чёрный/пустой экран.
         // Переключения разделов внутри настроек URL не меняют —
-        // is_modal_open остаётся true до явного закрытия/назад.
-        if !url.is_empty()
+        // is_modal_open там остаётся true до явного закрытия/назад.
+        let navigates = !url.is_empty()
             && self
                 .pages
                 .get(&self.current)
                 .map(|p| &p.url != &url)
-                .unwrap_or(true)
-        {
+                .unwrap_or(true);
+        if navigates {
             self.is_modal_open = false;
+            self.menu_open = false;
         }
         if url.is_empty() {
+            // Пустой адрес = стартовая страница: load_url("") запрещён,
+            // показываем UI со Speed Dial и убираем страницу.
             self.pages.remove(&self.current);
+            self.update_layout();
             self.ui.focus()?;
             return Ok(());
         }
         if !url.starts_with("https://") && !url.starts_with("http://") {
             bail!("Разрешены только HTTP и HTTPS")
+        }
+        if navigates {
+            // Поднимаем tab_webview ДО старта навигации: видимость и размеры
+            // гарантируем явно, чтобы WebView2 не остался с bounds 0x0 под UI
+            // (чёрный экран). Mutex/RwLock вокруг webview в проекте нет: всё
+            // живёт в потоке event loop, заимствование HashMap — не блокировка.
+            if let Some(p) = self.pages.get_mut(&self.current) {
+                let _ = p.view.set_visible(true);
+                let _ = p.view.set_bounds(bounds(&self.window, self.top, false));
+                p.loading = None;
+            }
+            self.update_layout();
         }
         if let Some(p) = self.pages.get_mut(&self.current) {
             if p.url != url {
@@ -280,6 +406,7 @@ impl Browser {
                 // повторный ввод того же адреса сможет повторить попытку.
                 p.view.load_url(&url)?;
                 p.url = url.clone();
+                p.loading = Some((url.clone(), Instant::now()));
             }
         } else {
             let id = self.window.id();
@@ -288,15 +415,17 @@ impl Browser {
             let b = a.clone();
             let c = a.clone();
             let d = a.clone();
+            let e = a.clone();
             let init=format!(r#"window.SplashWaveMC=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{SplashWaveMC.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
-            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,self.menu_open && !self.is_modal_open)).with_visible(!self.is_modal_open).with_devtools(true)
- .with_navigation_handler(|s|s.starts_with("https://")||s.starts_with("http://"))
- .with_on_page_load_handler(move|event,url|{if matches!(event,PageLoadEvent::Finished){let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}})
+            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,false)).with_visible(true).with_background_color((25,25,30,255)).with_devtools(true)
+ .with_navigation_handler(|u|u.starts_with("https://")||u.starts_with("http://")||u=="about:blank")
+ .with_on_page_load_handler(move|event,url|{match event{PageLoadEvent::Started=>{let _=e.send_event(Msg::Update(id,"nav_start",json!([key,url])));}PageLoadEvent::Finished=>{let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}}})
  .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let _=b.send_event(Msg::Update(id,"popup",json!(url)));}NewWindowResponse::Deny})
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
  .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||e.key==='Escape'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
  .with_ipc_handler(move|r|{if r.body().len()<140{if let Ok(data)=serde_json::from_str::<Value>(r.body()){if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
  .with_initialization_script(init).with_url(&url).build_as_child(&self.window)?;
+            let loading = Some((url.clone(), Instant::now()));
             self.pages.insert(
                 self.current.clone(),
                 Page {
@@ -304,6 +433,7 @@ impl Browser {
                     last: Instant::now(),
                     url,
                     inc: self.private || s.inc,
+                    loading,
                 },
             );
         }
@@ -539,25 +669,29 @@ impl Browser {
                             .unwrap_or(false);
                     let temp = WebViewBuilder::new_with_web_context(&mut self.ctx)
                         .with_incognito(inc)
+                        .with_background_color((25, 25, 30, 255))
                         .with_visible(false)
                         .build_as_child(&self.window)?;
                     temp.clear_all_browsing_data()?;
                 }
             }
             "reload" | "find" | "dev" | "print" => {
-                let view = self
-                    .pages
-                    .get(&self.current)
-                    .map(|p| &p.view)
-                    .unwrap_or(&self.ui);
-                match cmd {
-                    "reload" => view.reload()?,
-                    "print" => view.print()?,
-                    "dev" => view.open_devtools(),
-                    _ => view.evaluate_script(&format!(
-                        "window.find?.({},false,false,true)",
-                        json!(text)
-                    ))?,
+                if cmd == "reload" {
+                    self.reload_current()?;
+                } else {
+                    let view = self
+                        .pages
+                        .get(&self.current)
+                        .map(|p| &p.view)
+                        .unwrap_or(&self.ui);
+                    match cmd {
+                        "print" => view.print()?,
+                        "dev" => view.open_devtools(),
+                        _ => view.evaluate_script(&format!(
+                            "window.find?.({},false,false,true)",
+                            json!(text)
+                        ))?,
+                    }
                 }
             }
             _ => {}
@@ -570,26 +704,53 @@ impl Browser {
 mod tests {
     use super::normalize_url;
 
+    const G: &str = "https://www.google.com/search?q=";
+
     #[test]
     fn normalization() {
-        assert_eq!(normalize_url("youtube.com"), "https://youtube.com");
-        assert_eq!(normalize_url("  vk.com/feed "), "https://vk.com/feed");
+        assert_eq!(normalize_url("youtube.com", G), "https://youtube.com");
+        assert_eq!(normalize_url("  vk.com/feed ", G), "https://vk.com/feed");
         assert_eq!(
-            normalize_url("https://example.com/a"),
+            normalize_url("https://example.com/a", G),
             "https://example.com/a"
         );
+        // Схема приводится к нижнему регистру, остальное не трогаем.
         assert_eq!(
-            normalize_url("localhost:8080/dev"),
+            normalize_url("HTTPS://Example.COM/Path", G),
+            "https://Example.COM/Path"
+        );
+        // Голый протокол без хоста — не грузим (иначе чёрный экран WebView2).
+        assert_eq!(normalize_url("https://", G), "");
+        assert_eq!(normalize_url("http://", G), "");
+        assert_eq!(normalize_url("https://?q=1", G), "");
+        assert_eq!(
+            normalize_url("localhost:8080/dev", G),
             "http://localhost:8080/dev"
         );
         assert_eq!(
-            normalize_url("hello world"),
-            "https://www.google.com/search?q=hello%20world"
+            normalize_url("[::1]:3000/dev", G),
+            "http://[::1]:3000/dev"
         );
         assert_eq!(
-            normalize_url("один"),
+            normalize_url("192.168.1.5:8080", G),
+            "http://192.168.1.5:8080"
+        );
+        // Пробел внутри строки — всегда поиск, даже если похоже на адрес.
+        assert!(normalize_url("https://example.com/a b", G).starts_with(G));
+        assert_eq!(
+            normalize_url("hello world", G),
+            "https://www.google.com/search?q=hello%20world"
+        );
+        // Выбранный движок поиска используется для запросов.
+        assert_eq!(
+            normalize_url("hello world", "https://duckduckgo.com/?q="),
+            "https://duckduckgo.com/?q=hello%20world"
+        );
+        assert_eq!(
+            normalize_url("один", ""),
             "https://www.google.com/search?q=%D0%BE%D0%B4%D0%B8%D0%BD"
         );
-        assert_eq!(normalize_url(""), "");
+        assert_eq!(normalize_url("", G), "");
+        assert_eq!(normalize_url("   ", G), "");
     }
 }

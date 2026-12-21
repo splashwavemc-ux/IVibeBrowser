@@ -18,7 +18,7 @@ pub fn create(
         "if(self===top){{window.privateMode={private};window.initial={state};window.profile={};window.splashwavePost=(cmd,data)=>window.ipc.postMessage(JSON.stringify(['{token}',cmd,data]));}}",
         json!(profile)
     );
-    let view=WebViewBuilder::new().with_incognito(private).with_custom_protocol("splashwave".into(),|_,request|{
+    let view=WebViewBuilder::new().with_incognito(private).with_background_color((25,25,30,255)).with_custom_protocol("splashwave".into(),|_,request|{
  let (status,mime,body):(u16,_,&'static [u8])=match request.uri().path(){
  "/"|"/index.html"=>(200,"text/html; charset=utf-8",include_bytes!(concat!(env!("OUT_DIR"),"/index.html"))),
  "/dusk.jpg"=>(200,"image/jpeg",include_bytes!("../public/dusk.jpg")),
