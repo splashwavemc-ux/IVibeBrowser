@@ -366,7 +366,10 @@ export default function App() {
     [profName, setProfName] = useState(""),
     [avatarDraft, setAvatarDraft] = useState(""),
     [stripeOn, setStripeOn] = useState(false),
-    [stripePct, setStripePct] = useState(0);
+    [stripePct, setStripePct] = useState(0),
+    // HTML5-fullscreen видео (разворот в плеере): Rust прячет шапку
+    // браузера (вкладки + адресная строка), видео — на весь экран.
+    [vfs, setVfs] = useState(false);
   const audio = useRef<HTMLAudioElement | null>(null),
     timer = useRef(0),
     bar = useRef<HTMLInputElement>(null),
@@ -700,6 +703,7 @@ export default function App() {
   useEffect(() => {
     w.eventSplashWaveMC = (k: string, d: any) => {
       if (k === "awake") status(d);
+      else if (k === "html_fs") setVfs(d === true);
       else if (k === "vault") {
         pending.get(d[0])?.(d[1]);
         pending.delete(d[0]);
@@ -948,7 +952,7 @@ export default function App() {
         }
       }}
     >
-      <header>
+      <header style={vfs ? { display: "none" } : undefined}>
         <div
           className={"tabs" + (dragging !== null ? " drag-active" : "")}
           onDragLeave={(e) => {

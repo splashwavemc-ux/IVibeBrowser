@@ -17,7 +17,7 @@ use std::{
 use tao::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
     event_loop::EventLoopWindowTarget,
-    window::{Icon, Window, WindowBuilder},
+    window::{Icon, Window, WindowBuilder, WindowId},
 };
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
@@ -50,6 +50,9 @@ struct Page {
     loading: Option<(String, Instant)>,
     /// Вкладка заморожена WebView2 (TrySuspend) — фоновая страница на паузе.
     suspended: bool,
+    /// Вкладка содержит HTML5-fullscreen элемент (видео на весь экран):
+    /// окно браузера — fullscreen поверх панели задач, тулбар скрыт.
+    html_fs: bool,
 }
 
 /// Железобетонная нормализация адреса на стороне Rust (страховка к фронтовой):
@@ -507,6 +510,45 @@ fn attach_permissions(view: &WebView, perms: Arc<Mutex<PermState>>) {
 #[cfg(not(target_os = "windows"))]
 fn attach_permissions(_view: &WebView, _perms: Arc<Mutex<PermState>>) {}
 
+/// HTML5-fullscreen видео (кнопка разворота в плеере YouTube и т.п.):
+/// подписываемся на ContainsFullScreenElementChanged базовой
+/// ICoreWebView2. При входе элемента страницы в fullscreen главное
+/// окно переходит в полноэкранный режим поверх панели задач и прячет
+/// тулбар (см. Browser::set_html_fs); при выходе — восстанавливает
+/// хром и размер (если не включён ручной F11). Событие шлём в event
+/// loop через Msg::Update("fullscreen", {"id": tabId, "on": bool}).
+#[cfg(target_os = "windows")]
+fn attach_html_fs(view: &WebView, id: String, win: WindowId, proxy: Proxy) {
+    use webview2_com::ContainsFullScreenElementChangedEventHandler;
+    use wry::WebViewExtWindows;
+    let wv = view.webview();
+    let _ = unsafe {
+        wv.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(
+                move |sender, _| unsafe {
+                    let on = sender
+                        .as_ref()
+                        .and_then(|s| {
+                            let mut flag = windows::Win32::Foundation::BOOL::default();
+                            s.ContainsFullScreenElement(&mut flag).ok()?;
+                            Some(flag.as_bool())
+                        })
+                        .unwrap_or(false);
+                    let _ = proxy.send_event(Msg::Update(
+                        win,
+                        "fullscreen",
+                        json!({ "id": id.clone(), "on": on }),
+                    ));
+                    Ok(())
+                },
+            )),
+            &mut 0,
+        )
+    };
+}
+#[cfg(not(target_os = "windows"))]
+fn attach_html_fs(_view: &WebView, _id: String, _win: WindowId, _proxy: Proxy) {}
+
 /// Подстроки рекламных/аналитических хостов: запросы к ним на уровне
 /// сети WebView2 получают пустой ответ 403 вместо настоящих ресурсов.
 #[cfg(target_os = "windows")]
@@ -748,6 +790,13 @@ pub struct Browser {
     /// Момент последнего переключения полноэкранного режима (дебаунс:
     /// одна F11 может прийти и из tao, и из JS-перехвата страницы).
     fs_last_toggle: Option<Instant>,
+    /// Состояние ручного (F11) полноэкранного режима: активен ли он и
+    /// был ли включён element-fullscreen поверх него (видео на весь
+    /// экран внутри ручного F11). Ручной F11 и HTML5-fullscreen видео —
+    /// два независимых состояния, нельзя их смешивать: ручной F11
+    /// главный (восстановление окна только по его отмене).
+    manual_fs: bool,
+    html_fs: bool,
     timeout: Duration,
     sound: Option<Audio>,
     sound_src: String,
@@ -949,6 +998,8 @@ impl Browser {
             top: 92,
             fs_saved: None,
             fs_last_toggle: None,
+            manual_fs: false,
+            html_fs: false,
             timeout: Duration::from_secs(120),
             sound: None,
             sound_src: String::new(),
@@ -989,13 +1040,27 @@ impl Browser {
             }
         }
         self.fs_last_toggle = Some(Instant::now());
+        self.manual_fs = !self.manual_fs;
         if let Some((pos, size, maximized)) = self.fs_saved.take() {
+            // Выход из ручного F11 снимает always-on-top безоговорочно:
+            // окно больше не должно перекрывать панель задач Windows.
+            // Если при этом открыто HTML5-fullscreen видео, set_html_fs
+            // вернёт topmost и снова растянет окно на монитор ниже.
+            self.window.set_always_on_top(false);
             if maximized {
                 self.window.set_maximized(true);
             } else {
                 self.window.set_decorations(false);
                 self.window.set_outer_position(pos);
                 self.window.set_inner_size(size);
+            }
+            // HTML5-fullscreen видео поверх ручного F11: после выхода
+            // из F11 восстанавливаем его состояние (или прячем хром,
+            // если видео ещё на весь экран).
+            let was_html = self.html_fs;
+            if was_html {
+                self.html_fs = false;
+                self.set_html_fs(true);
             }
         } else {
             // tao 0.34: outer_position() возвращает Result — при ошибке
@@ -1024,8 +1089,81 @@ impl Browser {
                 self.window.set_outer_position(mon.position());
                 self.window.set_inner_size(mon.size());
             }
+            // Полноэкранное окно ОБЯЗАНО быть поверх панели задач Windows:
+            // иначе внизу навсегда остаётся видимая полоса панели задач.
+            self.window.set_always_on_top(true);
         }
         self.update_layout();
+    }
+    /// Эффективная высота тулбара: 0, пока открыто HTML5-fullscreen
+    /// видео (верхний хром скрыт, включая полосу под вкладками).
+    fn eff_top(&self) -> u32 {
+        if self.html_fs {
+            0
+        } else {
+            self.top
+        }
+    }
+    /// HTML5-fullscreen видео (кнопка разворота в плеере YouTube и т.п.):
+    /// on = окно на весь экран поверх панели задач + скрыт тулбар
+    /// браузера (вкладка занимает 100% окна от (0,0)); off = хром
+    /// обратно и обычный размер окна, ТОЛЬКО если пользователь
+    /// сам не включил ручной F11 (manual_fs) — ручной режим главный.
+    fn set_html_fs(&mut self, on: bool) {
+        if self.html_fs == on {
+            return;
+        }
+        self.html_fs = on;
+        if on {
+            // Обычный режим (ручной F11 выключен, fs_saved пуст):
+            // запоминаем текущую геометрию, чтобы при выходе из
+            // element-fullscreen восстановить именно её. При ручном
+            // F11 геометрия уже сохранена в fs_saved — не перезаписываем.
+            if !self.manual_fs && self.fs_saved.is_none() {
+                let pos = self.window.outer_position().unwrap_or_else(|_| {
+                    self.window
+                        .current_monitor()
+                        .or_else(|| self.window.primary_monitor())
+                        .map(|m| m.position())
+                        .unwrap_or_else(|| PhysicalPosition::new(0, 0))
+                });
+                let size = self.window.inner_size();
+                let maximized = self.window.is_maximized();
+                self.fs_saved = Some((pos, size, maximized));
+            }
+            self.window.set_decorations(false);
+            if self.window.is_maximized() {
+                self.window.set_maximized(false);
+            }
+            if let Some(mon) = self
+                .window
+                .current_monitor()
+                .or_else(|| self.window.primary_monitor())
+            {
+                self.window.set_outer_position(mon.position());
+                self.window.set_inner_size(mon.size());
+            }
+            self.window.set_always_on_top(true);
+        } else if !self.manual_fs {
+            // Выходим из element-fullscreen: возвращаем обычный
+            // размер/позицию окна (если ручной F11 не включён).
+            self.window.set_always_on_top(false);
+            if let Some((pos, size, maximized)) = self.fs_saved.take() {
+                if maximized {
+                    self.window.set_maximized(true);
+                } else {
+                    self.window.set_decorations(false);
+                    self.window.set_outer_position(pos);
+                    self.window.set_inner_size(size);
+                }
+            }
+        }
+        self.update_layout();
+    }
+    /// Время жизни окна: если текущая вкладка ещё в HTML5-fullscreen,
+    /// возвращаем хром перед уничтожением событиями навигации.
+    fn page_html_fs(&self, id: &str) -> bool {
+        self.pages.get(id).map(|p| p.html_fs).unwrap_or(false)
     }
     pub fn update_layout(&mut self) {
         let _ = self.ui.set_bounds(bounds(&self.window, 0, 0.));
@@ -1038,11 +1176,14 @@ impl Browser {
             ViewMode::InternalPage(_) => INTERNAL_WIDTH,
             ViewMode::WebTab => 0.,
         };
+        // При HTML5-fullscreen верхняя полоса скрыта: вкладка с видео
+        // занимает всё окно от (0, 0) до (width, height).
+        let top = self.eff_top();
         for (id, p) in self.pages.iter_mut() {
             let is_current = id == &self.current;
             let _ = p.view.set_visible(is_current);
             if is_current {
-                let _ = p.view.set_bounds(bounds(&self.window, self.top, shrink));
+                let _ = p.view.set_bounds(bounds(&self.window, top, shrink));
             }
         }
     }
@@ -1151,7 +1292,9 @@ impl Browser {
         let lx = x / scale;
         let ly = y / scale;
         let w = self.window.inner_size().width as f64 / scale;
-        if ly < self.top as f64 || lx > w {
+        // Тулбар скрыт при HTML5-fullscreen: hover-детект отключён.
+        let top = self.eff_top();
+        if ly < top as f64 || lx > w {
             return;
         }
         self.hover_at = Instant::now();
@@ -1527,6 +1670,15 @@ impl Browser {
         let url = normalize_url(&s.url, &s.engine);
         let prev_key = self.current.clone();
         self.current = s.id.clone();
+        // Смена вкладки во время HTML5-fullscreen видео: новая вкладка
+        // не в fullscreen — возвращаем хром и обычный размер окна
+        // (если вручную не включён F11) и уведомляем фронт.
+        if switched && self.html_fs && !self.page_html_fs(&self.current) {
+            self.set_html_fs(false);
+            let _ = self
+                .ui
+                .evaluate_script("window.eventSplashWaveMC?.(\"html_fs\",false)");
+        }
         // Настоящая навигация (новый URL или страницы ещё нет — переход
         // со стартовой страницы на внешний сайт): страница обязана
         // подняться на передний план, иначе поверх настроек останется
@@ -1586,7 +1738,10 @@ impl Browser {
             // живёт в потоке event loop, заимствование HashMap — не блокировка.
             if let Some(p) = self.pages.get_mut(&self.current) {
                 let _ = p.view.set_visible(true);
-                let _ = p.view.set_bounds(bounds(&self.window, self.top, 0.));
+                // При navigate-скрытии HTML5-fullscreen хром не должен
+                // снова всплывать под видео: bounds от eff_top.
+                let top = self.eff_top();
+                let _ = p.view.set_bounds(bounds(&self.window, top, 0.));
                 p.loading = None;
             }
             self.update_layout();
@@ -1641,6 +1796,12 @@ impl Browser {
             let view = builder.build_as_child(&self.window)?;
             attach_permissions(&view, self.perms.clone());
             attach_memory_slim(&view);
+            attach_html_fs(
+                &view,
+                self.current.clone(),
+                self.window.id(),
+                self.proxy.clone(),
+            );
             let loading = Some((url.clone(), Instant::now()));
             self.pages.insert(
                 self.current.clone(),
@@ -1651,6 +1812,7 @@ impl Browser {
                     inc: self.private || s.inc,
                     loading,
                     suspended: false,
+                    html_fs: false,
                 },
             );
         }
@@ -2126,6 +2288,26 @@ impl Browser {
                 }
                 // Кэш движка сброшен — возвращаем страницы ОС.
                 Self::trim_working_set();
+            }
+            // HTML5-fullscreen видео: WebView2 сообщил, что элемент
+            // страницы вошёл/вышел в fullscreen (кнопка плеера YouTube,
+            // Esc). d = {"id": tabId, "on": bool}. Применяем только к
+            // текущей вкладке; фоновая вкладка с fullscreen не должна
+            // трогать главное окно.
+            "fullscreen" => {
+                let id = d.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let on = d.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+                if let Some(p) = self.pages.get_mut(id) {
+                    p.html_fs = on;
+                }
+                if id == self.current {
+                    self.set_html_fs(on);
+                    // Фронт прячет шапку (вкладки + адресная строка),
+                    // чтобы видео заняло 100% экрана без хрома браузера.
+                    let _ = self.ui.evaluate_script(&format!(
+                        "window.eventSplashWaveMC?.(\"html_fs\",{on})"
+                    ));
+                }
             }
             "reload" | "find" | "dev" | "print" => {
                 if cmd == "reload" {
