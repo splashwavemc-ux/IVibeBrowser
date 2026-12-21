@@ -1095,7 +1095,7 @@ export default function App() {
           </div>
           {btn("Перевести страницу", <I.Languages />, () =>
             native
-              ? send("translate", p.translateLang)
+              ? send("translate_current_tab", p.translateLang)
               : info("Перевод доступен в настольном приложении"),
           )}
           {btn("Скачивания", <I.Download />, () => open(5))}
@@ -1882,7 +1882,7 @@ export default function App() {
                     <button
                       onClick={() =>
                         native
-                          ? send("translate", p.translateLang)
+                          ? send("translate_current_tab", p.translateLang)
                           : info("Перевод доступен в настольном приложении")
                       }
                     >

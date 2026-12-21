@@ -235,6 +235,86 @@ fn download_dir_from(state: &Value) -> PathBuf {
             .unwrap_or_else(|| PathBuf::from("."))
     })
 }
+/// Нормализация языка перевода к строгому ISO-коду API: принимает
+/// "Русский"/"Russian"/"rus"/"RU"/"zh_CN" и т.п., отдаёт "ru"/"en"/"de"
+/// (региональные коды вида zh-CN/pt-BR сохраняются с верхним регионом).
+/// Неизвестное значение — "ru" (дефолт настроек).
+fn normalize_lang(raw: &str) -> String {
+    let s = raw.trim().to_lowercase().replace('_', "-");
+    let named: Option<&str> = match s.as_str() {
+        "русский" | "russian" | "rus" | "ru" => Some("ru"),
+        "английский" | "english" | "eng" | "en" => Some("en"),
+        "немецкий" | "german" | "deutsch" | "ger" | "deu" | "de" => Some("de"),
+        "французский" | "french" | "français" | "francais" | "fre" | "fra" | "fr" => Some("fr"),
+        "испанский" | "spanish" | "español" | "espanol" | "spa" | "es" => Some("es"),
+        "итальянский" | "italian" | "italiano" | "ita" | "it" => Some("it"),
+        "португальский" | "portuguese" | "português" | "por" | "pt" => Some("pt"),
+        "польский" | "polish" | "pol" | "pl" => Some("pl"),
+        "украинский" | "ukrainian" | "ukr" | "uk" => Some("uk"),
+        "казахский" | "kazakh" | "kaz" | "kk" => Some("kk"),
+        "китайский" | "chinese" | "chi" | "zho" | "zh" | "zh-cn" | "zh-hans" => Some("zh-CN"),
+        "zh-tw" | "zh-hant" => Some("zh-TW"),
+        "японский" | "japanese" | "jpn" | "ja" => Some("ja"),
+        "корейский" | "korean" | "kor" | "ko" => Some("ko"),
+        "турецкий" | "turkish" | "tur" | "tr" => Some("tr"),
+        "арабский" | "arabic" | "ara" | "ar" => Some("ar"),
+        "хинди" | "hindi" | "hin" | "hi" => Some("hi"),
+        "голландский" | "нидерландский" | "dutch" | "nederlands" | "dut" | "nld" | "nl" => {
+            Some("nl")
+        }
+        "шведский" | "swedish" | "swe" | "sv" => Some("sv"),
+        "финский" | "finnish" | "fin" | "fi" => Some("fi"),
+        "норвежский" | "norwegian" | "nor" | "no" | "nb" | "nn" => Some("no"),
+        "датский" | "danish" | "dan" | "da" => Some("da"),
+        "чешский" | "czech" | "ces" | "cze" | "cs" => Some("cs"),
+        "венгерский" | "hungarian" | "hun" | "hu" => Some("hu"),
+        "румынский" | "romanian" | "rum" | "ron" | "ro" => Some("ro"),
+        "греческий" | "greek" | "gre" | "ell" | "el" => Some("el"),
+        "иврит" | "hebrew" | "heb" | "he" | "iw" => Some("he"),
+        "вьетнамский" | "vietnamese" | "vie" | "vi" => Some("vi"),
+        "индонезийский" | "indonesian" | "ind" | "id" => Some("id"),
+        "тайский" | "thai" | "tha" | "th" => Some("th"),
+        "персидский" | "фарси" | "persian" | "farsi" | "per" | "fas" | "fa" => Some("fa"),
+        "урду" | "urdu" | "urd" | "ur" => Some("ur"),
+        "бенгальский" | "bengali" | "ben" | "bn" => Some("bn"),
+        "белорусский" | "belarusian" | "bel" | "be" => Some("be"),
+        "болгарский" | "bulgarian" | "bul" | "bg" => Some("bg"),
+        "хорватский" | "croatian" | "hrv" | "hr" => Some("hr"),
+        "сербский" | "serbian" | "srp" | "sr" => Some("sr"),
+        "словенский" | "slovenian" | "slv" | "sl" => Some("sl"),
+        "словацкий" | "slovak" | "slk" | "sk" => Some("sk"),
+        "литовский" | "lithuanian" | "lit" | "lt" => Some("lt"),
+        "латышский" | "latvian" | "lav" | "lv" => Some("lv"),
+        "эстонский" | "estonian" | "est" | "et" => Some("et"),
+        "исландский" | "icelandic" | "isl" | "is" => Some("is"),
+        "ирландский" | "irish" | "gle" | "ga" => Some("ga"),
+        "каталонский" | "catalan" | "cat" | "ca" => Some("ca"),
+        "азербайджанский" | "azerbaijani" | "aze" | "az" => Some("az"),
+        "грузинский" | "georgian" | "kat" | "ka" => Some("ka"),
+        "армянский" | "armenian" | "hye" | "hy" => Some("hy"),
+        "филиппинский" | "filipino" | "tagalog" | "tgl" | "tl" => Some("tl"),
+        "малайский" | "malay" | "msa" | "may" | "ms" => Some("ms"),
+        "суахили" | "swahili" | "swa" | "sw" => Some("sw"),
+        "эсперанто" | "esperanto" | "epo" | "eo" => Some("eo"),
+        "латинь" | "латинский" | "latin" | "lat" | "la" => Some("la"),
+        _ => None,
+    };
+    if let Some(code) = named {
+        return code.to_owned();
+    }
+    // Код с регионом (pt-BR) или чистый двухбуквенный — нормализуем регистр.
+    let mut it = s.split('-');
+    let base = it.next().unwrap_or("");
+    if base.len() == 2 && base.chars().all(|c| c.is_ascii_alphabetic()) {
+        return match it.next() {
+            Some(region) if region.len() == 2 => {
+                format!("{}-{}", base, region.to_uppercase())
+            }
+            _ => base.to_owned(),
+        };
+    }
+    "ru".to_owned()
+}
 /// Сбор текстовых узлов страницы для бэкенд-перевода (без инжекта
 /// внешних скриптов — CSP сайтов их блокирует): TreeWalker по тексту,
 /// пропуск script/style/пустых/без букв; повторный вызов возвращает
@@ -244,7 +324,8 @@ fn collect_script(lang: &str) -> String {
 if(window.__swTranslated&&window.__swNodes&&window.__swOrig){window.__swToken=(window.__swToken||0)+1;for(var i=0;i<window.__swNodes.length;i++){var n0=window.__swNodes[i];if(n0&&n0.parentNode)n0.nodeValue=window.__swOrig[i];}window.__swTranslated=false;return;}
 var tok=(window.__swToken=(window.__swToken||0)+1);
 var list=[];var texts=[];
-var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode:function(n){
+var root=document.body||document.documentElement;if(!root)return;
+var w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:function(n){
 if(!n.nodeValue||!n.nodeValue.trim())return NodeFilter.FILTER_REJECT;
 var p=n.parentElement;if(!p)return NodeFilter.FILTER_REJECT;
 var tag=p.tagName;if(tag==='SCRIPT'||tag==='STYLE'||tag==='NOSCRIPT'||tag==='TEXTAREA'||tag==='INPUT'||tag==='SELECT')return NodeFilter.FILTER_REJECT;
@@ -256,10 +337,14 @@ if(!/[\p{L}]/u.test(t))continue;
 list.push(node);texts.push(t);
 if(texts.length>=400)break;
 }
-window.__swNodes=list;window.__swOrig=texts.slice();window.__swTranslated=true;
-window.ipc.postMessage(JSON.stringify({type:'translate_dom',token:tok,target_lang:__LANG__,texts:texts}));
+window.__swNodes=list;window.__swOrig=texts.slice();
+var __msg=JSON.stringify({type:'translate_dom',token:tok,target_lang:__LANG__,texts:texts});
+try{window.ipc.postMessage(__msg);}
+catch(e1){try{window.chrome.webview.postMessage(__msg);}
+catch(e2){window.__swTranslated=false;return;}}
+window.__swTranslated=true;
 }catch(e){}})()"##;
-    TEMPLATE.replace("__LANG__", &json!(lang).to_string())
+    TEMPLATE.replace("__LANG__", &json!(normalize_lang(lang)).to_string())
 }
 /// Замена текстовых узлов переводами (ответ бэкенда): только если токен
 /// выдачи совпал с текущим на странице, иначе страница уже ушла вперёд.
@@ -267,23 +352,33 @@ fn apply_script(token: u64, texts: &[String]) -> String {
     const TEMPLATE: &str = r##"(()=>{try{if(window.__swToken!==__TOKEN__)return;var L=window.__swNodes||[];var T=__TEXTS__;for(var i=0;i<T.length&&i<L.length;i++){var n=L[i];if(n&&n.parentNode){n.nodeValue=T[i];if(n.parentElement)n.parentElement.setAttribute('data-sw-orig','1');}}}catch(e){}})()"##;
     TEMPLATE
         .replace("__TOKEN__", &token.to_string())
-        .replace("__TEXTS__", &json!(texts).to_string())
+        .replace(
+            "__TEXTS__",
+            &serde_json::to_string(texts).unwrap_or_else(|_| "[]".to_owned()),
+        )
 }
 /// Один запрос к неофициальному endpoint перевода Google (POST q=...):
 /// выполняется из Rust, поэтому CSP/CORS страницы не при чём.
 async fn translate_one(client: &reqwest::Client, lang: &str, q: &str) -> Result<String> {
+    let lang = normalize_lang(lang);
     let url = format!(
         "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={lang}&dt=t"
     );
-    let text = client
-        .post(&url)
-        .header("User-Agent", "Mozilla/5.0")
-        .form(&[("q", q)])
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    // Пачки идут GET-запросом с q в query (классический рабочий путь
+    // эндпоинта gtx); очень длинные одиночные тексты — POST формой,
+    // чтобы не упираться в лимит длины URL.
+    let req = if q.len() > 1800 {
+        client
+            .post(&url)
+            .header("User-Agent", "Mozilla/5.0")
+            .form(&[("q", q)])
+    } else {
+        client
+            .get(&url)
+            .header("User-Agent", "Mozilla/5.0")
+            .query(&[("q", q)])
+    };
+    let text = req.send().await?.error_for_status()?.text().await?;
     let resp: Value = serde_json::from_str(&text)?;
     let mut out = String::new();
     if let Some(parts) = resp[0].as_array() {
@@ -293,25 +388,39 @@ async fn translate_one(client: &reqwest::Client, lang: &str, q: &str) -> Result<
             }
         }
     }
+    if out.is_empty() && !q.trim().is_empty() {
+        bail!("Пустой ответ API перевода");
+    }
     Ok(out)
 }
-/// Пакетный перевод: строки склеиваются разделителем в пачки ~1200
-/// символов (один запрос на пачку); если разделитель потерялся при
-/// переводе — поштучный фолбэк.
+/// Пакетный перевод: строки идут пачками по 15–20 штук (и не длиннее
+/// ~1000 символов в склейке — без гигантских запросов) с разделителем
+/// "\n|||\n"; если разделитель потерялся или запрос упал — поштучный
+/// фолбэк, а сбой отдельной строки оставляет её оригинал. Ошибки — в
+/// консоль через eprintln!("Translate error: ...").
 async fn translate_batch(lang: &str, texts: &[String]) -> Result<Vec<String>> {
+    let lang = normalize_lang(lang);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()?;
-    const SEP: &str = "\n<<<SW>>>\n";
+    const SEP: &str = "\n|||\n";
+    const BATCH: usize = 20;
+    const MAX_JOIN: usize = 1000;
     let mut chunks: Vec<Vec<String>> = Vec::new();
     let mut cur: Vec<String> = Vec::new();
     let mut cur_len = 0usize;
     for t in texts {
-        if !cur.is_empty() && cur_len + t.len() > 1200 {
-            chunks.push(std::mem::take(&mut cur));
-            cur_len = 0;
+        if !cur.is_empty() {
+            let would = cur_len + SEP.len() + t.len();
+            if cur.len() >= BATCH || would > MAX_JOIN {
+                chunks.push(std::mem::take(&mut cur));
+                cur_len = 0;
+            }
         }
-        cur_len += t.len() + SEP.len();
+        if !cur.is_empty() {
+            cur_len += SEP.len();
+        }
+        cur_len += t.len();
         cur.push(t.clone());
     }
     if !cur.is_empty() {
@@ -320,13 +429,28 @@ async fn translate_batch(lang: &str, texts: &[String]) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::with_capacity(texts.len());
     for chunk in &chunks {
         let joined = chunk.join(SEP);
-        let translated = translate_one(&client, lang, &joined).await?;
-        let parts: Vec<&str> = translated.split(SEP).collect();
-        if parts.len() == chunk.len() {
-            out.extend(parts.iter().map(|s| s.to_string()));
-        } else {
-            for item in chunk {
-                out.push(translate_one(&client, lang, item).await?);
+        match translate_one(&client, &lang, &joined).await {
+            Ok(translated) => {
+                let parts: Vec<&str> = translated.split(SEP).collect();
+                if parts.len() == chunk.len() {
+                    out.extend(parts.iter().map(|s| s.to_string()));
+                    continue;
+                }
+                eprintln!(
+                    "Translate error: разделитель потерян ({} из {}), поштучный fallback",
+                    parts.len(),
+                    chunk.len()
+                );
+            }
+            Err(e) => eprintln!("Translate error: {:?}", e),
+        }
+        for item in chunk {
+            match translate_one(&client, &lang, item).await {
+                Ok(s) => out.push(s),
+                Err(e) => {
+                    eprintln!("Translate error: {:?}", e);
+                    out.push(item.clone());
+                }
             }
         }
     }
@@ -618,10 +742,7 @@ impl Browser {
         }
         let perms = Arc::new(Mutex::new(PermState::from_state(&state)));
         let translate = state["translate"].as_bool().unwrap_or(false);
-        let translate_lang = state["translateLang"]
-            .as_str()
-            .unwrap_or("ru")
-            .to_owned();
+        let translate_lang = normalize_lang(state["translateLang"].as_str().unwrap_or("ru"));
         let engine = state["engine"].as_str().unwrap_or("Google").to_owned();
         let cookies_mode = state["cookies"].as_str().unwrap_or("allow").to_owned();
 
@@ -1094,7 +1215,7 @@ impl Browser {
  .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let mode=perms_popup.lock().map(|p|p.popups.clone()).unwrap_or_else(|_|"ask".to_owned());if mode=="allow"{return NewWindowResponse::Allow;}if mode=="block"{return NewWindowResponse::Deny;}let _=b.send_event(Msg::Command(id,"open_here".into(),json!([key_popup,url])));}NewWindowResponse::Deny})
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
  .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||e.key==='Escape'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
- .with_ipc_handler(move|r|{let body=r.body();if body.len()<300000{if let Ok(data)=serde_json::from_str::<Value>(body){if let Some("search_new_tab")=data["type"].as_str(){if let Some(q)=data["query"].as_str(){let _=d.send_event(Msg::Command(id,"search_new_tab".into(),json!(q)));}}else if let Some("translate_dom")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_dom".into(),json!([key_tr,data])));}else if let Some("translate_page")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_page".into(),json!([key_tr])));}else if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
+ .with_ipc_handler(move|r|{let body=r.body();if body.len()<2000000{if let Ok(data)=serde_json::from_str::<Value>(body){if let Some("search_new_tab")=data["type"].as_str(){if let Some(q)=data["query"].as_str(){let _=d.send_event(Msg::Command(id,"search_new_tab".into(),json!(q)));}}else if let Some("translate_dom")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_dom".into(),json!([key_tr,data])));}else if let Some("translate_page")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_page".into(),json!([key_tr])));}else if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
  .with_initialization_script("try{window.open=function(u){if(u)window.location.href=u;return null;};document.addEventListener('click',function(e){if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a||a.hasAttribute('download'))return;var h=a.href||'';if((h.indexOf('http://')===0||h.indexOf('https://')===0)&&(a.getAttribute('target')||'').toLowerCase()==='_blank'){e.preventDefault();e.stopPropagation();window.location.href=h;}},true);}catch(err){}")
  .with_initialization_script("try{var cm=null;function cmClose(){if(cm){cm.remove();cm=null;}}document.addEventListener('mousedown',function(e){if(cm&&e.button===0&&!cm.contains(e.target))cmClose();},true);document.addEventListener('keydown',function(e){if(e.key==='Escape')cmClose();},true);window.addEventListener('blur',cmClose);document.addEventListener('contextmenu',function(e){e.preventDefault();e.stopPropagation();cmClose();var sel=window.getSelection();var text=sel?sel.toString():'';var selText=text.trim();var tgt=e.target;var field=tgt&&tgt.closest?tgt.closest('input,textarea'):null;var editable=!!(tgt&&tgt.isContentEditable);var items=[];function item(label,fn){items.push({label:label,fn:fn});}if(selText.length>0){item('Копировать',function(){var ok=false;try{ok=document.execCommand('copy');}catch(err){}if(!ok&&navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).catch(function(){});}});var snip=selText.slice(0,25)+(selText.length>25?'...':'');item('Найти «'+snip+'» в браузере',function(){try{window.ipc.postMessage(JSON.stringify({type:'search_new_tab',query:selText.slice(0,1000)}));}catch(err){}});item('Перевести страницу',function(){try{window.ipc.postMessage(JSON.stringify({type:'translate_page'}));}catch(err){}});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});}else{item('Назад',function(){window.history.back();});item('Вперёд',function(){window.history.forward();});item('Перезагрузить',function(){window.location.reload();});item('Перевести страницу',function(){try{window.ipc.postMessage(JSON.stringify({type:'translate_page'}));}catch(err){}});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});if(field||editable){item('Вставить',function(){var el=field||tgt;var paste=function(t){try{el.focus();if(el.setRangeText){var s=typeof el.selectionStart==='number'?el.selectionStart:0;var en=typeof el.selectionEnd==='number'?el.selectionEnd:s;el.setRangeText(t,s,en,'end');el.dispatchEvent(new Event('input',{bubbles:true}));}else{document.execCommand('paste');}}catch(err){try{document.execCommand('paste');}catch(e2){}}};if(navigator.clipboard&&navigator.clipboard.readText){navigator.clipboard.readText().then(paste).catch(function(){try{document.execCommand('paste');}catch(err){}});}else{try{document.execCommand('paste');}catch(err){}}});}}cm=document.createElement('div');cm.style.cssText='position:fixed;z-index:2147483647;min-width:190px;padding:5px;background:#1d1f26;color:#e8e8f2;border:1px solid rgba(255,255,255,0.12);border-radius:9px;box-shadow:0 10px 32px rgba(0,0,0,0.5);font:13px system-ui,sans-serif;';items.forEach(function(it){var b=document.createElement('div');b.textContent=it.label;b.style.cssText='padding:6px 11px;border-radius:6px;cursor:pointer;white-space:nowrap;';b.addEventListener('mouseenter',function(){b.style.background='rgba(167,139,250,0.25)';});b.addEventListener('mouseleave',function(){b.style.background='transparent';});b.addEventListener('click',function(ev){ev.stopPropagation();cmClose();it.fn();});cm.appendChild(b);});document.body.appendChild(cm);var x=e.clientX,y=e.clientY;var mw=cm.offsetWidth,mh=cm.offsetHeight;if(x+mw>window.innerWidth-6)x=Math.max(6,window.innerWidth-mw-6);if(y+mh>window.innerHeight-6)y=Math.max(6,window.innerHeight-mh-6);cm.style.left=x+'px';cm.style.top=y+'px';},true);}catch(err){}")
  .with_initialization_script(init).with_url(&url);
@@ -1139,7 +1260,7 @@ impl Browser {
         // cookie, разрешения и папка загрузок действуют без перезапуска.
         self.translate = d["translate"].as_bool().unwrap_or(self.translate);
         if let Some(lang) = d["translateLang"].as_str() {
-            self.translate_lang = lang.to_owned();
+            self.translate_lang = normalize_lang(lang);
         }
         if let Some(eng) = d["engine"].as_str() {
             self.engine = eng.to_owned();
@@ -1264,7 +1385,12 @@ impl Browser {
                 // замена в DOM исходной вкладки по токену этой выдачи.
                 let key = d[0].as_str().unwrap_or_default().to_owned();
                 let token = d[1]["token"].as_u64().unwrap_or(0);
-                let lang = d[1]["target_lang"].as_str().unwrap_or("ru").to_owned();
+                let raw_lang = d[1]["target_lang"].as_str().unwrap_or("");
+                let lang = if raw_lang.trim().is_empty() {
+                    normalize_lang(&self.translate_lang.clone())
+                } else {
+                    normalize_lang(raw_lang)
+                };
                 let texts: Vec<String> = d[1]["texts"]
                     .as_array()
                     .map(|a| {
@@ -1274,20 +1400,18 @@ impl Browser {
                     })
                     .unwrap_or_default();
                 if !texts.is_empty() && !key.is_empty() {
-                    let lang = if lang.is_empty() {
-                        self.translate_lang.clone()
-                    } else {
-                        lang
-                    };
                     let proxy = self.proxy.clone();
                     let wid = self.window.id();
                     tokio::spawn(async move {
-                        if let Ok(out) = translate_batch(&lang, &texts).await {
-                            let _ = proxy.send_event(Msg::ApplyTranslate(
-                                wid,
-                                key,
-                                apply_script(token, &out),
-                            ));
+                        match translate_batch(&lang, &texts).await {
+                            Ok(out) => {
+                                let _ = proxy.send_event(Msg::ApplyTranslate(
+                                    wid,
+                                    key,
+                                    apply_script(token, &out),
+                                ));
+                            }
+                            Err(e) => eprintln!("Translate error: {:?}", e),
                         }
                     });
                 }
@@ -1459,11 +1583,13 @@ impl Browser {
                     let _ = proxy.send_event(Msg::Update(id, "vault", json!([msg[3], r.ok()])));
                 });
             }
-            "translate" => {
+            "translate" | "translate_current_tab" => {
+                // Кнопка UI: evaluate_script именно в активную вкладку
+                // (pages[self.current]); язык строго нормализуем к ISO-коду.
                 let lang = if text.is_empty() {
-                    self.translate_lang.clone()
+                    normalize_lang(&self.translate_lang.clone())
                 } else {
-                    text.to_owned()
+                    normalize_lang(text)
                 };
                 let page = self
                     .pages
