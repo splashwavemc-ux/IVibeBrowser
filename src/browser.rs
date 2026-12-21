@@ -223,7 +223,9 @@ pub struct Browser {
     /// Единственный источник истины о режиме экрана (взаимоисключающе).
     pub view_mode: ViewMode,
 }
-const DEFAULT_ICON: &[u8] = include_bytes!("../assets/icon.ico");
+// Стандартная иконка окна — строго фото пользователя assets/my_logo.png
+// (никаких сгенерированных картинок: файл читается как есть).
+const DEFAULT_ICON: &[u8] = include_bytes!("../assets/my_logo.png");
 fn default_icon() -> Option<Icon> {
     let img = image::load_from_memory(DEFAULT_ICON)
         .ok()?

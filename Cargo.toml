@@ -29,6 +29,7 @@ anyhow = "1"
 
 [build-dependencies]
 winres = "0.1"
+image = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 # Только чтобы достать HWND окна (tao 0.34, rwh 0.6) и послать WM_SETICON.
