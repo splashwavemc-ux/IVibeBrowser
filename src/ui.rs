@@ -22,15 +22,26 @@ pub fn media_dir(profile: &str) -> PathBuf {
 }
 /// Миграция легаси-состояния: картинки/звук, сохранённые раньше как
 /// data URL, записываются на диск в media_dir, а в состоянии остаются
-/// только короткие ссылки splashwave-media://localhost/<файл>.
+/// только короткие ссылки http://splashwave-media.localhost/<файл>.
 pub fn migrate_data_urls(profile: &str, state: &mut Value) {
     let Some(obj) = state.as_object_mut() else {
         return;
     };
     for key in ["logo", "png", "bgimg", "avatar", "sound"] {
-        let Some(s) = obj.get(key).and_then(Value::as_str) else {
+        let Some(s) = obj.get(key).and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
+        // Легаси-ссылки splashwave-media:// на Windows/WebView2 не
+        // перехватываются (wry фильтрует только http://<scheme>.localhost/*):
+        // переписываем хранимые URL в workaround-форму, иначе <img> в UI
+        // получает ERR_UNKNOWN_URL_SCHEME. ?v=... при этом сохраняется.
+        if let Some(rest) = s.strip_prefix("splashwave-media://localhost/") {
+            obj.insert(
+                key.into(),
+                json!(format!("http://splashwave-media.localhost/{rest}")),
+            );
+            continue;
+        }
         let Some(rest) = s.strip_prefix("data:") else {
             continue;
         };
@@ -58,7 +69,7 @@ pub fn migrate_data_urls(profile: &str, state: &mut Value) {
             if std::fs::write(dir.join(&file), &bytes).is_ok() {
                 obj.insert(
                     key.into(),
-                    json!(format!("splashwave-media://localhost/{file}")),
+                    json!(format!("http://splashwave-media.localhost/{file}")),
                 );
             }
         }
@@ -93,7 +104,7 @@ pub fn create(
  "/dusk.jpg"=>(200,"image/jpeg",include_bytes!("../public/dusk.jpg")),
  "/logo.png"=>(200,"image/png",include_bytes!("../assets/my_logo.png")),
  _=>(404,"text/plain",b"Not found")};
- Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data: splashwave-media:; media-src data: https: http: splashwave-media:; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'").body(Cow::Borrowed(body)).unwrap()
+ Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data: splashwave-media: http://splashwave-media.localhost; media-src data: https: http: splashwave-media: http://splashwave-media.localhost; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'").body(Cow::Borrowed(body)).unwrap()
  }).with_custom_protocol("splashwave-media".into(),move|_,request|{
  // Медиа профиля напрямую с диска (без base64 в памяти): аватар, логотип,
  // фон, PNG-стикер и звук. Имя файла — только basename без traversal.

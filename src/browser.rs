@@ -2018,9 +2018,16 @@ impl Browser {
                     std::fs::create_dir_all(&dir)?;
                     let file = format!("{k}.{ext}");
                     std::fs::write(dir.join(&file), &payload_bytes)?;
+                    // Workaround-форма wry для Windows («http://<scheme>.localhost/...»)
+                    // + ?v= по времени загрузки: WebView2 не показывает старую
+                    // картинку из кэша после смены аватарки/стикера.
+                    let v = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
                     self.receive(
                         k,
-                        json!(format!("splashwave-media://localhost/{file}")),
+                        json!(format!("http://splashwave-media.localhost/{file}?v={v}")),
                     )
                 }
             }

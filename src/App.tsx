@@ -1190,6 +1190,36 @@ export default function App() {
                 )
               ))
             )}
+            {p.png && (
+              <img
+                draggable={false}
+                className="sticker"
+                src={p.png}
+                style={{ left: p.x + "%", top: p.y + "%" }}
+                onPointerDown={(e) =>
+                  e.currentTarget.setPointerCapture(e.pointerId)
+                }
+                onPointerMove={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    const rect =
+                      e.currentTarget.parentElement!.getBoundingClientRect();
+                    update({
+                      x: Math.max(
+                        4,
+                        Math.min(96, (e.clientX / rect.width) * 100),
+                      ),
+                      y: Math.max(
+                        6,
+                        Math.min(
+                          94,
+                          ((e.clientY - rect.top) / rect.height) * 100,
+                        ),
+                      ),
+                    });
+                  }
+                }}
+              />
+            )}
             <section style={{ transform: `scale(${zoom / 100})` }}>
               <div className="clock">
                 {now.toLocaleTimeString("ru", {
@@ -1279,36 +1309,6 @@ export default function App() {
                 </button>
               </div>
             </section>
-            {p.png && (
-              <img
-                draggable={false}
-                className="sticker"
-                src={p.png}
-                style={{ left: p.x + "%", top: p.y + "%" }}
-                onPointerDown={(e) =>
-                  e.currentTarget.setPointerCapture(e.pointerId)
-                }
-                onPointerMove={(e) => {
-                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                    const rect =
-                      e.currentTarget.parentElement!.getBoundingClientRect();
-                    update({
-                      x: Math.max(
-                        4,
-                        Math.min(96, (e.clientX / rect.width) * 100),
-                      ),
-                      y: Math.max(
-                        6,
-                        Math.min(
-                          94,
-                          ((e.clientY - rect.top) / rect.height) * 100,
-                        ),
-                      ),
-                    });
-                  }
-                }}
-              />
-            )}
             <footer>
               <button onClick={() => open(13)}>
                 <I.SlidersHorizontal />
