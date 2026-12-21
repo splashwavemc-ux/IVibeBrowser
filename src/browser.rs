@@ -24,7 +24,7 @@ struct View {
     id: String,
     url: String,
     ids: Vec<String>,
-    hidden: bool,
+    internal: bool,
     top: u32,
     timer: u64,
     script: String,
@@ -109,6 +109,7 @@ pub struct Browser {
     logo: String,
     jobs: HashMap<String, tokio::sync::watch::Sender<bool>>,
     menu_open: bool,
+    internal_page: bool,
 }
 const DEFAULT_ICON: &[u8] = include_bytes!("../assets/icon.ico");
 fn default_icon() -> Option<Icon> {
@@ -195,6 +196,7 @@ impl Browser {
             logo: String::new(),
             jobs: HashMap::new(),
             menu_open: false,
+            internal_page: false,
         };
         b.update_layout();
         Ok(b)
@@ -204,7 +206,11 @@ impl Browser {
     pub fn update_layout(&self) {
         let _ = self.ui.set_bounds(bounds(&self.window, 0, false));
         if let Some(p) = self.pages.get(&self.current) {
-            let _ = p.view.set_bounds(bounds(&self.window, self.top, self.menu_open));
+            let _ = p.view.set_bounds(bounds(
+                &self.window,
+                self.top,
+                self.menu_open && !self.internal_page,
+            ));
         }
     }
     pub fn discard(&mut self) {
@@ -230,6 +236,7 @@ impl Browser {
     fn view(&mut self, s: View) -> Result<()> {
         self.top = s.top;
         self.menu_open = s.menu_open;
+        self.internal_page = s.internal;
         self.timeout = Duration::from_secs(s.timer.saturating_mul(60));
         if self.current != s.id {
             if let Some(p) = self.pages.get_mut(&self.current) {
@@ -264,7 +271,7 @@ impl Browser {
             let c = a.clone();
             let d = a.clone();
             let init=format!(r#"window.SplashWaveMC=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{SplashWaveMC.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
-            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,self.menu_open)).with_devtools(true)
+            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,self.menu_open && !self.internal_page)).with_visible(!self.internal_page).with_devtools(true)
  .with_navigation_handler(|s|s.starts_with("https://")||s.starts_with("http://"))
  .with_on_page_load_handler(move|event,url|{if matches!(event,PageLoadEvent::Finished){let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}})
  .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let _=b.send_event(Msg::Update(id,"popup",json!(url)));}NewWindowResponse::Deny})
@@ -285,13 +292,15 @@ impl Browser {
         self.update_layout();
         if let Some(p) = self.pages.get(&self.current) {
             p.view.zoom(s.zoom / 100.)?;
-            p.view.set_visible(!s.hidden)?;
-            if s.hidden {
+            // Единое правило слоёв: страница видна только вне внутренних
+            // страниц. При открытом меню (internal=false) она сужена,
+            // но не скрыта; переключения внутри настроек флаг не сбрасывают.
+            p.view.set_visible(!self.internal_page)?;
+            if self.internal_page {
                 self.ui.focus()?;
             }
         }
-        // Боковая панель меню учтена в update_layout() выше: страница
-        // не скрыта (hidden=false) и уже сужена на MENU_WIDTH.
+        // Боковая панель меню учтена в update_layout() выше.
         Ok(())
     }
     fn save(&mut self, d: &Value, db: &Db) -> Result<()> {

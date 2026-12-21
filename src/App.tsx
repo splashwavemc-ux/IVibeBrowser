@@ -474,6 +474,8 @@ export default function App() {
         .requestFullscreen()
         .catch(() => info("Полный экран запрещён в этом окне"));
   }
+  // Выбор пункта меню всегда уводит panel с 20: боковая панель
+  // закрывается (menu_open=false), открывается внутренняя страница.
   function action(i: number) {
     if (!i) tab();
     else if (i === 1) {
@@ -543,7 +545,7 @@ export default function App() {
       inc: !!current.inc,
       url,
       ids: p.tabs.map((x) => x.id),
-      hidden: panel !== -1 && panel !== 20,
+      internal: panel !== -1 && panel !== 20,
       menu_open: panel === 20,
       top: p.bar ? 126 : 92,
       timer: Math.ceil(p.timer),
