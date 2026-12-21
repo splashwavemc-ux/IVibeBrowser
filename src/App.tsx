@@ -20,9 +20,7 @@ import QRCode from "qrcode";
 
 const w = window as any,
   native = !!w.splashwavePost,
-  priv = !!w.privateMode || (!native && location.hash === "#private"),
-  menuOnly =
-    !!w.menuOnly || new URLSearchParams(location.search).has("menu");
+  priv = !!w.privateMode || (!native && location.hash === "#private");
 const send = (cmd: string, data: any = null) => w.splashwavePost?.(cmd, data);
 const engines: Record<string, string> = {
   Google: "https://www.google.com/search?q=",
@@ -520,22 +518,13 @@ export default function App() {
     return () => clearInterval(id);
   }, []);
   useEffect(() => {
-    if (!menuOnly) return;
-    const fn = (e: KeyboardEvent) => {
-      if (e.key === "Escape")
-        w.ipc?.postMessage(JSON.stringify({ close: true }));
-    };
-    window.addEventListener("keydown", fn);
-    return () => window.removeEventListener("keydown", fn);
-  }, []);
-  useEffect(() => {
     document.title = p.brand + " — " + host(url);
     if (native) {
       const rest: any = { ...p };
       delete rest.history;
       send("save", rest);
     }
-    else if (!priv && !menuOnly) {
+    else if (!priv) {
       try {
         localStorage.splashwave = JSON.stringify(p);
       } catch {
@@ -555,7 +544,7 @@ export default function App() {
       url,
       ids: p.tabs.map((x) => x.id),
       hidden: panel !== -1 && panel !== 20,
-      menu: panel === 20,
+      menu_open: panel === 20,
       top: p.bar ? 126 : 92,
       timer: Math.ceil(p.timer),
       script: p.script,
@@ -583,9 +572,7 @@ export default function App() {
   }, [p.sound]);
   useEffect(() => {
     w.eventSplashWaveMC = (k: string, d: any) => {
-      if (k === "menu_closed") open(-1);
-      else if (k === "menu_action") action(d);
-      else if (k === "awake") status(d);
+      if (k === "awake") status(d);
       else if (k === "vault") {
         pending.get(d[0])?.(d[1]);
         pending.delete(d[0]);
@@ -695,20 +682,6 @@ export default function App() {
     r.start();
     info("Говорите…");
   }
-  if (menuOnly)
-    return (
-      <div className="menu-popup">
-        {icons.map((Icon, i) => (
-          <button
-            key={i}
-            onClick={() => w.ipc?.postMessage(JSON.stringify({ action: i }))}
-          >
-            <Icon />
-            {names[i]}
-          </button>
-        ))}
-      </div>
-    );
   if (mini)
     return (
       <div className="minimized">
@@ -844,16 +817,9 @@ export default function App() {
               {priv ? "Инкогнито" : p.userName?.trim() || w.profile || "Профиль"}
             </span>
           </button>
-          <button
-            title="Меню"
-            aria-label="Меню"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              panel === 20 ? open(-1) : open(20);
-            }}
-          >
-            <I.Menu />
-          </button>
+          {btn("Меню", <I.Menu />, () =>
+            panel === 20 ? open(-1) : open(20),
+          )}
         </div>
         {p.bar && (
           <div className="bookbar">
@@ -1035,12 +1001,29 @@ export default function App() {
       {panel >= 0 && (
         <div
           className={"overlay " + (panel === 20 ? "menu" : "")}
+          style={
+            panel === 20
+              ? {
+                  paddingTop: (p.bar ? 126 : 92) + "px",
+                  paddingRight: 0,
+                  paddingBottom: 0,
+                  paddingLeft: 0,
+                }
+              : undefined
+          }
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) open(-1);
           }}
         >
-          <article>
-            {panel === 20 ? null : (
+          <article className={panel === 20 ? "side-menu" : undefined}>
+            {panel === 20 ? (
+              icons.map((Icon, i) => (
+                <button key={i} onClick={() => action(i)}>
+                  <Icon />
+                  {names[i]}
+                </button>
+              ))
+            ) : (
               <>
                 <div className="row">
                   {(panel === 13 || panel === 14) && (

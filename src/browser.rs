@@ -9,19 +9,15 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    borrow::Cow,
     collections::HashMap,
     time::{Duration, Instant},
 };
 use tao::{
-    dpi::{LogicalPosition, LogicalSize, Position},
+    dpi::{LogicalPosition, LogicalSize},
     event_loop::EventLoopWindowTarget,
-    window::{Fullscreen, Icon, Window, WindowBuilder, WindowId},
+    window::{Fullscreen, Icon, Window, WindowBuilder},
 };
-use wry::{
-    NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
-    http::Response,
-};
+use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 #[derive(Deserialize)]
 struct View {
@@ -37,7 +33,7 @@ struct View {
     #[serde(default)]
     inc: bool,
     #[serde(default)]
-    menu: bool,
+    menu_open: bool,
 }
 struct Page {
     view: WebView,
@@ -112,9 +108,7 @@ pub struct Browser {
     sound_src: String,
     logo: String,
     jobs: HashMap<String, tokio::sync::watch::Sender<bool>>,
-    menu_win: Option<Window>,
-    menu_view: Option<WebView>,
-    menu_focused: bool,
+    menu_open: bool,
 }
 const DEFAULT_ICON: &[u8] = include_bytes!("../assets/icon.ico");
 fn default_icon() -> Option<Icon> {
@@ -125,11 +119,17 @@ fn default_icon() -> Option<Icon> {
     let (width, height) = img.dimensions();
     Icon::from_rgba(img.into_raw(), width, height).ok()
 }
-fn bounds(win: &Window, top: u32) -> Rect {
+const MENU_WIDTH: f64 = 300.;
+fn bounds(win: &Window, top: u32, menu_open: bool) -> Rect {
     let s = win.inner_size().to_logical::<u32>(win.scale_factor());
+    let width = if menu_open {
+        s.width.saturating_sub(MENU_WIDTH as u32)
+    } else {
+        s.width
+    };
     Rect {
         position: LogicalPosition::new(0, top).into(),
-        size: LogicalSize::new(s.width, s.height.saturating_sub(top).max(1)).into(),
+        size: LogicalSize::new(width, s.height.saturating_sub(top).max(1)).into(),
     }
 }
 fn decode(src: &str) -> Result<Vec<u8>> {
@@ -194,153 +194,24 @@ impl Browser {
             sound_src: String::new(),
             logo: String::new(),
             jobs: HashMap::new(),
-            menu_win: None,
-            menu_view: None,
-            menu_focused: false,
+            menu_open: false,
         };
-        b.layout();
+        b.update_layout();
         Ok(b)
     }
-    pub fn layout(&self) {
-        let _ = self.ui.set_bounds(bounds(&self.window, 0));
+    // Единая перестановка вкладки: при открытом меню страница сужается
+    // на MENU_WIDTH (прямоугольники страницы и панели не пересекаются).
+    pub fn update_layout(&self) {
+        let _ = self.ui.set_bounds(bounds(&self.window, 0, false));
         if let Some(p) = self.pages.get(&self.current) {
-            let _ = p.view.set_bounds(bounds(&self.window, self.top));
+            let _ = p.view.set_bounds(bounds(&self.window, self.top, self.menu_open));
         }
-        self.position_menu();
     }
     pub fn discard(&mut self) {
         self.pages
             .retain(|k, v| k == &self.current || v.last.elapsed() < self.timeout)
     }
-    pub fn is_menu_window(&self, id: WindowId) -> bool {
-        self.menu_win.as_ref().map(|w| w.id()) == Some(id)
-    }
-    pub fn menu_focus(&mut self, focused: bool) {
-        if focused {
-            self.menu_focused = true;
-        }
-    }
-    pub fn menu_lost_focus(&mut self) {
-        // Не закрываем по ложному Focused(false) при создании окна —
-        // только если попап реально был в фокусе.
-        if self.menu_focused {
-            self.menu_focused = false;
-            self.receive("menu_close", Value::Null);
-        }
-    }
-    fn close_menu(&mut self) {
-        self.menu_view = None;
-        self.menu_win = None;
-        self.menu_focused = false;
-    }
-    fn position_menu(&self) {
-        let Some(w) = &self.menu_win else { return };
-        let scale = self.window.scale_factor();
-        let pos = self.window
-            .inner_position()
-            .or_else(|_| self.window.outer_position())
-            .unwrap_or_default()
-            .to_logical::<f64>(scale);
-        let size = self.window.inner_size().to_logical::<f64>(scale);
-        let msize = w.inner_size().to_logical::<f64>(scale);
-        let _ = w.set_outer_position(Position::Logical(LogicalPosition::new(
-            pos.x + size.width - msize.width - 14.,
-            pos.y + self.top as f64 + 4.,
-        )));
-    }
-    // Главное меню — отдельное always-on-top окно без рамок
-    // поверх дочернего WebView сайта: страницу при этом не скрываем.
-    fn show_menu(&mut self, target: &EventLoopWindowTarget<Msg>) -> Result<()> {
-        if self.menu_win.is_some() {
-            self.position_menu();
-            return Ok(());
-        }
-        let scale = self.window.scale_factor();
-        let pos = self.window
-            .inner_position()
-            .or_else(|_| self.window.outer_position())
-            .unwrap_or_default()
-            .to_logical::<f64>(scale);
-        let size = self.window.inner_size().to_logical::<f64>(scale);
-        let width = 338.;
-        let height = (size.height - self.top as f64 - 16.).clamp(200., 660.);
-        let win = WindowBuilder::new()
-            .with_title("SplashWaveMC — меню")
-            .with_inner_size(LogicalSize::new(width, height))
-            .with_position(Position::Logical(LogicalPosition::new(
-                pos.x + size.width - width - 14.,
-                pos.y + self.top as f64 + 4.,
-            )))
-            .with_decorations(false)
-            .with_resizable(false)
-            .with_always_on_top(true)
-            .with_visible(true)
-            .build(target)?;
-        // Непрозрачное окно: прозрачный tao-окно + дочерний WebView2 на
-        // Windows не композитится (меню невидимо). Фон задаёт сама
-        // страница (.menu-popup), окно только дублирует always-on-top.
-        win.set_visible(true);
-        win.set_always_on_top(true);
-        let id = self.window.id();
-        let a = self.proxy.clone();
-        let c = self.proxy.clone();
-        let view = WebViewBuilder::new()
-            .with_custom_protocol("splashwave".into(), |_, request| {
-                let (status, mime, body): (u16, _, &'static [u8]) =
-                    match request.uri().path() {
-                        "/" | "/index.html" => (
-                            200,
-                            "text/html; charset=utf-8",
-                            include_bytes!(concat!(env!("OUT_DIR"), "/index.html")),
-                        ),
-                        _ => (404, "text/plain", b"Not found"),
-                    };
-                Response::builder()
-                    .status(status)
-                    .header("Content-Type", mime)
-                    .header("X-Content-Type-Options", "nosniff")
-                    .header(
-                        "Content-Security-Policy",
-                        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; media-src data: https: http:; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'",
-                    )
-                    .body(Cow::Borrowed(body))
-                    .unwrap()
-            })
-            .with_initialization_script("window.menuOnly=true;")
-            .with_navigation_handler(|url| {
-                url.starts_with("splashwave://") || url == "about:blank"
-            })
-            .with_ipc_handler(move |r| {
-                if let Ok(v) = serde_json::from_str::<Value>(r.body()) {
-                    if let Some(aidx) = v.get("action").and_then(Value::as_i64) {
-                        let _ = a.send_event(Msg::Update(id, "menu_action", json!(aidx)));
-                    } else if v.get("close").and_then(Value::as_bool) == Some(true) {
-                        let _ = c.send_event(Msg::Update(id, "menu_close", json!(null)));
-                    }
-                }
-            })
-            .with_url("splashwave://localhost/?menu=1")
-            .build_as_child(&win)?;
-        view.set_visible(true)?;
-        win.set_focus();
-        self.menu_view = Some(view);
-        self.menu_win = Some(win);
-        self.position_menu();
-        Ok(())
-    }
     pub fn receive(&mut self, k: &str, d: Value) {
-        if k == "menu_close" {
-            if self.menu_win.is_some() {
-                self.close_menu();
-                let _ = self
-                    .ui
-                    .evaluate_script("window.eventSplashWaveMC?.(\"menu_closed\",null)");
-            }
-            return;
-        }
-        if k == "menu_action" {
-            self.close_menu();
-        }
         if k == "location" {
             let Some(key) = d[0].as_str() else { return };
             let Some(page) = self.pages.get_mut(key) else {
@@ -356,8 +227,9 @@ impl Browser {
             .ui
             .evaluate_script(&format!("window.eventSplashWaveMC?.({},{d})", json!(k)));
     }
-    fn view(&mut self, s: View, target: &EventLoopWindowTarget<Msg>) -> Result<()> {
+    fn view(&mut self, s: View) -> Result<()> {
         self.top = s.top;
+        self.menu_open = s.menu_open;
         self.timeout = Duration::from_secs(s.timer.saturating_mul(60));
         if self.current != s.id {
             if let Some(p) = self.pages.get_mut(&self.current) {
@@ -392,13 +264,13 @@ impl Browser {
             let c = a.clone();
             let d = a.clone();
             let init=format!(r#"window.SplashWaveMC=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{SplashWaveMC.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
-            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top)).with_devtools(true)
+            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,self.menu_open)).with_devtools(true)
  .with_navigation_handler(|s|s.starts_with("https://")||s.starts_with("http://"))
  .with_on_page_load_handler(move|event,url|{if matches!(event,PageLoadEvent::Finished){let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}})
  .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let _=b.send_event(Msg::Update(id,"popup",json!(url)));}NewWindowResponse::Deny})
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
- .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
- .with_ipc_handler(move|r|{if r.body().len()<140{if let Ok(data)=serde_json::from_str::<Value>(r.body()){if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
+ .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||e.key==='Escape'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
+ .with_ipc_handler(move|r|{if r.body().len()<140{if let Ok(data)=serde_json::from_str::<Value>(r.body()){if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
  .with_initialization_script(init).with_url(&url).build_as_child(&self.window)?;
             self.pages.insert(
                 self.current.clone(),
@@ -410,7 +282,7 @@ impl Browser {
                 },
             );
         }
-        self.layout();
+        self.update_layout();
         if let Some(p) = self.pages.get(&self.current) {
             p.view.zoom(s.zoom / 100.)?;
             p.view.set_visible(!s.hidden)?;
@@ -418,13 +290,8 @@ impl Browser {
                 self.ui.focus()?;
             }
         }
-        // Главное меню — отдельный оверлей поверх сайта (hidden=false,
-        // страницу не трогаем); прочие панели по-прежнему скрывают её.
-        if s.menu {
-            self.show_menu(target)?;
-        } else if self.menu_win.is_some() {
-            self.close_menu();
-        }
+        // Боковая панель меню учтена в update_layout() выше: страница
+        // не скрыта (hidden=false) и уже сужена на MENU_WIDTH.
         Ok(())
     }
     fn save(&mut self, d: &Value, db: &Db) -> Result<()> {
@@ -493,13 +360,7 @@ impl Browser {
         }
         Ok(())
     }
-    pub fn command(
-        &mut self,
-        cmd: &str,
-        d: &Value,
-        db: &Db,
-        target: &EventLoopWindowTarget<Msg>,
-    ) -> Result<()> {
+    pub fn command(&mut self, cmd: &str, d: &Value, db: &Db) -> Result<()> {
         let text = d.as_str().unwrap_or("");
         let id = self.window.id();
         match cmd {
@@ -519,7 +380,7 @@ impl Browser {
  })()"#.replace("__RECORD__",&d.to_string());
                 page.view.evaluate_script(&js)?;
             }
-            "view" => self.view(serde_json::from_value(d.clone())?, target)?,
+            "view" => self.view(serde_json::from_value(d.clone())?)?,
             "save" => self.save(d, db)?,
             "history_add" => {
                 if !self.private {

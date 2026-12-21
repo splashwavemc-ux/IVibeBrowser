@@ -678,58 +678,19 @@ article button.danger:hover {
 .dl-btns button:hover {
   background: #a888ed50;
 }
-body:has(.menu-popup) {
-  background: #252434;
+.overlay.menu {
+  padding: 0;
+  align-items: stretch;
 }
-.menu-popup {
-  --bar: #252434;
-  --text: #ecebf6;
-  --line: #ffffff20;
-  --accent: #b9a0ff;
-  height: 100vh;
-  overflow-y: auto;
-  background: var(--bar);
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  box-shadow: 0 14px 70px #08051570;
-  scrollbar-width: thin;
-  font:
-    14px "Segoe UI",
-    Arial,
-    sans-serif;
-}
-.menu-popup button {
-  background: transparent;
-  padding: 7px 12px;
-  justify-content: start;
-  text-align: left;
-  border-radius: 9px;
-  border: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.menu-popup button:hover {
-  background: #bbb5ff20;
-}
-.menu-popup button:nth-child(3),
-.menu-popup button:nth-child(9),
-.menu-popup button:nth-child(13) {
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 11px;
-  margin-bottom: 4px;
-}
-.menu-popup svg {
-  color: var(--accent);
-  flex-shrink: 0;
+article.side-menu {
+  width: 300px;
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+  border-top: 0;
+  border-bottom: 0;
+  border-right: 0;
+  box-shadow: none;
 }
 output {
   position: fixed;

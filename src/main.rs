@@ -48,43 +48,16 @@ fn main() -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                let mut is_menu = false;
-                for b in windows.values_mut() {
-                    if b.is_menu_window(window_id) {
-                        b.menu_lost_focus();
-                        is_menu = true;
-                        break;
-                    }
-                }
-                if !is_menu {
-                    windows.remove(&window_id);
-                }
-            }
-            Event::WindowEvent {
-                window_id,
-                event: WindowEvent::Focused(focused),
-                ..
-            } => {
-                for b in windows.values_mut() {
-                    if b.is_menu_window(window_id) {
-                        if focused {
-                            b.menu_focus(true);
-                        } else {
-                            b.menu_lost_focus();
-                        }
-                        break;
-                    }
-                }
+                windows.remove(&window_id);
             }
             Event::WindowEvent {
                 window_id,
                 event: WindowEvent::Resized(_)
-                | WindowEvent::Moved(_)
                 | WindowEvent::ScaleFactorChanged { .. },
                 ..
             } => {
                 if let Some(b) = windows.get(&window_id) {
-                    b.layout()
+                    b.update_layout()
                 }
             }
             Event::UserEvent(Msg::Update(id, k, v)) => {
@@ -109,7 +82,7 @@ fn main() -> Result<()> {
                 "exit" => windows.clear(),
                 _ => {
                     if let Some(b) = windows.get_mut(&id) {
-                        if let Err(e) = b.command(&cmd, &data, &db, target) {
+                        if let Err(e) = b.command(&cmd, &data, &db) {
                             b.receive("info", Value::String(e.to_string()))
                         }
                     }
