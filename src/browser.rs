@@ -191,7 +191,7 @@ impl Browser {
         db: &Db,
     ) -> Result<Self> {
         let window = WindowBuilder::new()
-            .with_title("SplashWaveMC")
+            .with_title("SplashWaveMC - Браузер")
             .with_window_icon(default_icon())
             .with_inner_size(LogicalSize::new(1280., 820.))
             .with_min_inner_size(LogicalSize::new(580., 460.))
@@ -485,7 +485,7 @@ impl Browser {
             db.save(&self.profile, &stored.to_string())?;
         }
         self.window
-            .set_title(d["brand"].as_str().unwrap_or("SplashWaveMC"));
+            .set_title(d["brand"].as_str().unwrap_or("SplashWaveMC - Браузер"));
         let logo = d["logo"].as_str().unwrap_or_default();
         if logo != self.logo {
             // Пустой логотип = стандартный встроенный SplashWaveMC.

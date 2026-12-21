@@ -14,8 +14,8 @@ fn embed_windows_icon() {
     }
     let mut res = winres::WindowsResource::new();
     res.set_icon("assets/icon.ico")
-        .set("ProductName", "SplashWaveMC")
-        .set("FileDescription", "SplashWaveMC — браузер")
+        .set("ProductName", "SplashWaveMC - Браузер")
+        .set("FileDescription", "SplashWaveMC - Браузер")
         .set("InternalName", "SplashWaveMC.exe")
         .set("OriginalFilename", "SplashWaveMC.exe");
     res.compile().expect(

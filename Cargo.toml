@@ -2,6 +2,7 @@
 name = "splashwavemc"
 version = "0.1.0"
 edition = "2024"
+description = "SplashWaveMC - Браузер"
 
 [[bin]]
 name = "SplashWaveMC"
@@ -34,6 +35,10 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[package.metadata.winres]
+ProductName = "SplashWaveMC - Браузер"
+FileDescription = "SplashWaveMC - Браузер"
 
 [package.metadata.bundle]
 name = "SplashWaveMC"
