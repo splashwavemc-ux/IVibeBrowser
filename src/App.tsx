@@ -20,7 +20,9 @@ import QRCode from "qrcode";
 
 const w = window as any,
   native = !!w.splashwavePost,
-  priv = !!w.privateMode || (!native && location.hash === "#private");
+  priv = !!w.privateMode || (!native && location.hash === "#private"),
+  menuOnly =
+    !!w.menuOnly || new URLSearchParams(location.search).has("menu");
 const send = (cmd: string, data: any = null) => w.splashwavePost?.(cmd, data);
 const engines: Record<string, string> = {
   Google: "https://www.google.com/search?q=",
@@ -518,13 +520,22 @@ export default function App() {
     return () => clearInterval(id);
   }, []);
   useEffect(() => {
+    if (!menuOnly) return;
+    const fn = (e: KeyboardEvent) => {
+      if (e.key === "Escape")
+        w.ipc?.postMessage(JSON.stringify({ close: true }));
+    };
+    window.addEventListener("keydown", fn);
+    return () => window.removeEventListener("keydown", fn);
+  }, []);
+  useEffect(() => {
     document.title = p.brand + " — " + host(url);
     if (native) {
       const rest: any = { ...p };
       delete rest.history;
       send("save", rest);
     }
-    else if (!priv) {
+    else if (!priv && !menuOnly) {
       try {
         localStorage.splashwave = JSON.stringify(p);
       } catch {
@@ -543,7 +554,8 @@ export default function App() {
       inc: !!current.inc,
       url,
       ids: p.tabs.map((x) => x.id),
-      hidden: panel !== -1,
+      hidden: panel !== -1 && panel !== 20,
+      menu: panel === 20,
       top: p.bar ? 126 : 92,
       timer: Math.ceil(p.timer),
       script: p.script,
@@ -571,7 +583,9 @@ export default function App() {
   }, [p.sound]);
   useEffect(() => {
     w.eventSplashWaveMC = (k: string, d: any) => {
-      if (k === "awake") status(d);
+      if (k === "menu_closed") open(-1);
+      else if (k === "menu_action") action(d);
+      else if (k === "awake") status(d);
       else if (k === "vault") {
         pending.get(d[0])?.(d[1]);
         pending.delete(d[0]);
@@ -681,6 +695,20 @@ export default function App() {
     r.start();
     info("Говорите…");
   }
+  if (menuOnly)
+    return (
+      <div className="menu-popup">
+        {icons.map((Icon, i) => (
+          <button
+            key={i}
+            onClick={() => w.ipc?.postMessage(JSON.stringify({ action: i }))}
+          >
+            <Icon />
+            {names[i]}
+          </button>
+        ))}
+      </div>
+    );
   if (mini)
     return (
       <div className="minimized">
@@ -1003,14 +1031,7 @@ export default function App() {
           }}
         >
           <article>
-            {panel === 20 ? (
-              icons.map((Icon, i) => (
-                <button key={i} onClick={() => action(i)}>
-                  <Icon />
-                  {names[i]}
-                </button>
-              ))
-            ) : (
+            {panel === 20 ? null : (
               <>
                 <div className="row">
                   {(panel === 13 || panel === 14) && (

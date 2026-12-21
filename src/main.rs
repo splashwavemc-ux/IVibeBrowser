@@ -48,11 +48,35 @@ fn main() -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                windows.remove(&window_id);
+                let mut is_menu = false;
+                for b in windows.values_mut() {
+                    if b.is_menu_window(window_id) {
+                        b.menu_lost_focus();
+                        is_menu = true;
+                        break;
+                    }
+                }
+                if !is_menu {
+                    windows.remove(&window_id);
+                }
             }
             Event::WindowEvent {
                 window_id,
-                event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
+                event: WindowEvent::Focused(false),
+                ..
+            } => {
+                for b in windows.values_mut() {
+                    if b.is_menu_window(window_id) {
+                        b.menu_lost_focus();
+                        break;
+                    }
+                }
+            }
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::Resized(_)
+                | WindowEvent::Moved(_)
+                | WindowEvent::ScaleFactorChanged { .. },
                 ..
             } => {
                 if let Some(b) = windows.get(&window_id) {
@@ -81,7 +105,7 @@ fn main() -> Result<()> {
                 "exit" => windows.clear(),
                 _ => {
                     if let Some(b) = windows.get_mut(&id) {
-                        if let Err(e) = b.command(&cmd, &data, &db) {
+                        if let Err(e) = b.command(&cmd, &data, &db, target) {
                             b.receive("info", Value::String(e.to_string()))
                         }
                     }
