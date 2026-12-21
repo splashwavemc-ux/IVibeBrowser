@@ -1,5 +1,31 @@
 use std::{env, path::Path, process::Command};
+
+// Вшиваем assets/icon.ico в .exe (только для Windows-таргета).
+// Если файла нет — сборка продолжается без иконки.
+// Нужен Windows SDK (rc.exe) либо MinGW windres, см. assets/README.md.
+fn embed_windows_icon() {
+    println!("cargo:rerun-if-changed=assets/icon.ico");
+    if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "windows" {
+        return;
+    }
+    if !Path::new("assets/icon.ico").exists() {
+        println!("cargo:warning=assets/icon.ico not found — .exe will be built without an icon");
+        return;
+    }
+    let mut res = winres::WindowsResource::new();
+    res.set_icon("assets/icon.ico")
+        .set("ProductName", "Orbit")
+        .set("FileDescription", "Orbit — браузер")
+        .set("InternalName", "orbit.exe")
+        .set("OriginalFilename", "orbit.exe");
+    res.compile().expect(
+        "winres: не удалось вшить icon.ico — установите Windows SDK (rc.exe) \
+         и соберите заново из Developer PowerShell for VS, либо удалите assets/icon.ico",
+    );
+}
+
 fn main() {
+    embed_windows_icon();
     for file in [
         "src/App.tsx",
         "src/Vault.tsx",

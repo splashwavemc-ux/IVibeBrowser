@@ -5,7 +5,19 @@ use aes_gcm::{
 use anyhow::{Result, anyhow};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Одна запись журнала посещений: (id, url, метка времени в мс).
+pub type HistRow = (i64, String, i64);
 
 pub struct Db(Connection);
 impl Db {
@@ -15,7 +27,12 @@ impl Db {
             .join("Orbit");
         std::fs::create_dir_all(&root)?;
         let db = Connection::open(root.join("profiles.sqlite"))?;
-        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY, state TEXT NOT NULL);")?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;\
+             CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY, state TEXT NOT NULL);\
+             CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, url TEXT NOT NULL, ts INTEGER NOT NULL);\
+             CREATE INDEX IF NOT EXISTS idx_history_profile ON history(profile, id DESC);",
+        )?;
         Ok(Self(db))
     }
     pub fn load(&self, id: &str) -> String {
@@ -28,7 +45,120 @@ impl Db {
             .execute("INSERT OR REPLACE INTO profiles VALUES(?,?)", [id, data])?;
         Ok(())
     }
+    /// Последние 1500 посещений профиля, от новых к старым.
+    pub fn history(&self, profile: &str) -> Vec<HistRow> {
+        let Ok(mut stmt) = self.0.prepare(
+            "SELECT id, url, ts FROM history WHERE profile=? ORDER BY id DESC LIMIT 1500",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([profile], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        }) else {
+            return Vec::new();
+        };
+        rows.filter_map(Result::ok).collect()
+    }
+    /// Добавляет посещение и возвращает (id, ts). Хранит не более 1500 строк на профиль.
+    pub fn add_history(&self, profile: &str, url: &str) -> Result<(i64, i64)> {
+        let ts = now_ms();
+        self.0.execute(
+            "INSERT INTO history(profile, url, ts) VALUES(?,?,?)",
+            (profile, url, ts),
+        )?;
+        let id = self.0.last_insert_rowid();
+        self.0.execute(
+            "DELETE FROM history WHERE profile=?1 AND id NOT IN \
+             (SELECT id FROM history WHERE profile=?1 ORDER BY id DESC LIMIT 1500)",
+            [profile],
+        )?;
+        Ok((id, ts))
+    }
+    /// Удаляет одну запись журнала.
+    pub fn delete_history(&self, profile: &str, id: i64) -> Result<()> {
+        self.0
+            .execute("DELETE FROM history WHERE profile=? AND id=?", (profile, id))?;
+        Ok(())
+    }
+    /// Очищает весь журнал профиля: DELETE FROM history.
+    pub fn clear_history(&self, profile: &str) -> Result<()> {
+        self.0
+            .execute("DELETE FROM history WHERE profile=?", [profile])?;
+        Ok(())
+    }
+    /// Удаляет записи с ts >= cutoff (мс) — для очистки «за последний час/сутки».
+    pub fn clear_history_from(&self, profile: &str, cutoff: i64) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM history WHERE profile=? AND ts>=?",
+            (profile, cutoff),
+        )?;
+        Ok(())
+    }
+    /// Переносит историю из старого JSON-состояния профиля в таблицу history
+    /// (только если таблица ещё пуста), вырезает ключ "history" из состояния
+    /// и возвращает актуальный журнал профиля.
+    pub fn take_history(&self, profile: &str, state: &mut Value) -> Vec<HistRow> {
+        let count: i64 = self
+            .0
+            .query_row(
+                "SELECT COUNT(*) FROM history WHERE profile=?",
+                [profile],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if count == 0 {
+            let legacy: Vec<(String, i64)> = state
+                .get("history")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|e| {
+                            if let Some(a) = e.as_array() {
+                                // Старый формат: [url, "ts"]
+                                Some((
+                                    a.first()?.as_str()?.to_owned(),
+                                    a.get(1)
+                                        .and_then(|v| {
+                                            v.as_str()
+                                                .and_then(|s| s.parse::<i64>().ok())
+                                                .or_else(|| v.as_i64())
+                                        })
+                                        .unwrap_or(0),
+                                ))
+                            } else {
+                                // Новый формат: {"url": ..., "ts": ...}
+                                Some((
+                                    e.get("url")?.as_str()?.to_owned(),
+                                    e.get("ts").and_then(Value::as_i64).unwrap_or(0),
+                                ))
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            // В старом массиве записи шли от новых к старым — вставляем наоборот.
+            for (url, ts) in legacy.iter().rev() {
+                let _ = self.0.execute(
+                    "INSERT INTO history(profile, url, ts) VALUES(?,?,?)",
+                    (profile, url, ts),
+                );
+            }
+        }
+        if let Some(obj) = state.as_object_mut() {
+            obj.remove("history");
+        }
+        self.history(profile)
+    }
 }
+
+pub fn hist_json(rows: &[HistRow]) -> Value {
+    let v: Vec<Value> = rows
+        .iter()
+        .map(|(id, url, ts)| json!({"id": id, "url": url, "ts": ts}))
+        .collect();
+    json!(v)
+}
+
 pub fn crypt(password: &str, data: &str, lock: bool) -> Result<String> {
     let err = || anyhow!("Не удалось открыть хранилище");
     let mut bytes = if lock {

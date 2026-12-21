@@ -8,7 +8,8 @@ tao = "0.34"
 wry = {version="=0.53.5", features=["devtools"]}
 rodio = "0.20.1"
 rfd = "0.15"
-image = {version="0.25", default-features=false, features=["png","ico"]}
+image = {version="0.25", default-features=false, features=["png","ico","jpeg","webp"]}
+urlencoding = "2"
 rusqlite = {version="0.35", features=["bundled"]}
 serde_json = "1"
 serde = {version="1", features=["derive"]}
@@ -20,6 +21,9 @@ zeroize = "1"
 base64 = "0.22"
 dirs = "6"
 anyhow = "1"
+
+[build-dependencies]
+winres = "0.1"
 
 [profile.release]
 lto = "thin"

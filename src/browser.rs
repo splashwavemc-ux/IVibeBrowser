@@ -30,11 +30,66 @@ struct View {
     script: String,
     css: String,
     zoom: f64,
+    #[serde(default)]
+    inc: bool,
 }
 struct Page {
     view: WebView,
     last: Instant,
     url: String,
+    inc: bool,
+}
+
+/// Строгая нормализация адреса (страховка на стороне Rust; основная — во фронтенде):
+/// домен без протокола → https:// (localhost и IP-литералы → http://),
+/// строка с пробелами или без точки → поисковый запрос Google через urlencoding.
+fn normalize_url(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let low = s.to_ascii_lowercase();
+    if low.starts_with("https://") || low.starts_with("http://") {
+        return s.to_owned();
+    }
+    let no_scheme = s.strip_prefix("//").unwrap_or(s);
+    let host = no_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host_only = host.split(':').next().unwrap_or(host);
+    let host_only = host_only.trim_matches(|c| c == '[' || c == ']');
+    let lower = host_only.to_ascii_lowercase();
+    let is_local = lower == "localhost"
+        || lower == "127.0.0.1"
+        || lower == "::1"
+        || lower.starts_with("192.168.")
+        || lower.starts_with("10.")
+        || (lower.starts_with("172.")
+            && lower
+                .split('.')
+                .nth(1)
+                .and_then(|p| p.parse::<u32>().ok())
+                .map(|n| (16..=31).contains(&n))
+                .unwrap_or(false));
+    let is_ip = host_only.split('.').count() == 4
+        && host_only.split('.').all(|p| {
+            !p.is_empty()
+                && p.chars().all(|c| c.is_ascii_digit())
+                && p.parse::<u32>().map(|n| n <= 255).unwrap_or(false)
+        });
+    let looks_domain = (host_only.contains('.') || is_local || is_ip)
+        && host_only
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-.[]:".contains(c));
+    if s.chars().any(char::is_whitespace) || !looks_domain {
+        return format!(
+            "https://www.google.com/search?q={}",
+            urlencoding::encode(s)
+        );
+    }
+    format!(
+        "{}://{}",
+        if is_local || is_ip { "http" } else { "https" },
+        no_scheme
+    )
 }
 pub struct Browser {
     pages: HashMap<String, Page>,
@@ -76,11 +131,19 @@ impl Browser {
             .with_min_inner_size(LogicalSize::new(580., 460.))
             .with_decorations(false)
             .build(target)?;
-        let state: Value = if private {
+        let mut state: Value = if private {
             json!({})
         } else {
             serde_json::from_str(&db.load(&profile))?
         };
+        if !private {
+            // История живёт в отдельной таблице SQLite; при первом запуске
+            // старый журнал мигрирует из JSON-состояния в таблицу.
+            let hist = db.take_history(&profile, &mut state);
+            if let Some(obj) = state.as_object_mut() {
+                obj.insert("history".into(), db::hist_json(&hist));
+            }
+        }
 
         let ui = ui::create(&window, proxy.clone(), private, &profile, &state)?;
         let path = if private {
@@ -152,19 +215,23 @@ impl Browser {
             }
         }
         self.pages.retain(|k, _| s.ids.contains(k));
+        let url = normalize_url(&s.url);
         self.current = s.id;
-        if s.url.is_empty() {
+        if url.is_empty() {
             self.pages.remove(&self.current);
             self.ui.focus()?;
             return Ok(());
         }
-        if !s.url.starts_with("https://") && !s.url.starts_with("http://") {
+        if !url.starts_with("https://") && !url.starts_with("http://") {
             bail!("Разрешены только HTTP и HTTPS")
         }
         if let Some(p) = self.pages.get_mut(&self.current) {
-            if p.url != s.url {
-                p.view.load_url(&s.url)?;
-                p.url = s.url;
+            if p.url != url {
+                // load_url не блокирует поток: лишь запускает навигацию.
+                // p.url обновляем только при успешном запуске, иначе
+                // повторный ввод того же адреса сможет повторить попытку.
+                p.view.load_url(&url)?;
+                p.url = url.clone();
             }
         } else {
             let id = self.window.id();
@@ -174,20 +241,21 @@ impl Browser {
             let c = a.clone();
             let d = a.clone();
             let init=format!(r#"window.Orbit=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{Orbit.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
-            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private).with_bounds(bounds(&self.window,self.top)).with_devtools(true)
+            let view=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top)).with_devtools(true)
  .with_navigation_handler(|s|s.starts_with("https://")||s.starts_with("http://"))
  .with_on_page_load_handler(move|event,url|{if matches!(event,PageLoadEvent::Finished){let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}})
  .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let _=b.send_event(Msg::Update(id,"popup",json!(url)));}NewWindowResponse::Deny})
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
  .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
  .with_ipc_handler(move|r|{if r.body().len()<140{if let Ok(data)=serde_json::from_str::<Value>(r.body()){if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
- .with_initialization_script(init).with_url(&s.url).build_as_child(&self.window)?;
+ .with_initialization_script(init).with_url(&url).build_as_child(&self.window)?;
             self.pages.insert(
                 self.current.clone(),
                 Page {
                     view,
                     last: Instant::now(),
-                    url: s.url,
+                    url,
+                    inc: self.private || s.inc,
                 },
             );
         }
@@ -203,7 +271,39 @@ impl Browser {
     }
     fn save(&mut self, d: &Value, db: &Db) -> Result<()> {
         if !self.private {
-            db.save(&self.profile, &d.to_string())?;
+            // История не хранится в JSON-состоянии (отдельная таблица),
+            // а инкогнито-вкладки не должны попадать в сохранённую сессию.
+            let mut stored = d.clone();
+            if let Some(obj) = stored.as_object_mut() {
+                obj.remove("history");
+            }
+            let filtered_tabs = stored["tabs"].as_array().map(|tabs| {
+                let old_active = stored["active"].as_u64().unwrap_or(0) as usize;
+                let mut kept: Vec<Value> = Vec::with_capacity(tabs.len());
+                let mut new_active: Option<usize> = None;
+                for (i, t) in tabs.iter().enumerate() {
+                    if t.get("inc").and_then(Value::as_bool) == Some(true) {
+                        continue;
+                    }
+                    if i == old_active {
+                        new_active = Some(kept.len());
+                    }
+                    kept.push(t.clone());
+                }
+                if kept.is_empty() {
+                    kept.push(
+                        json!({"id": "fresh", "url": "", "back": [], "next": [], "inc": false}),
+                    );
+                }
+                let idx =
+                    new_active.unwrap_or_else(|| old_active.min(kept.len() - 1));
+                (kept, idx)
+            });
+            if let Some((kept, idx)) = filtered_tabs {
+                stored["tabs"] = json!(kept);
+                stored["active"] = json!(idx);
+            }
+            db.save(&self.profile, &stored.to_string())?;
         }
         self.window
             .set_title(d["brand"].as_str().unwrap_or("Orbit"));
@@ -250,6 +350,26 @@ impl Browser {
             }
             "view" => self.view(serde_json::from_value(d.clone())?)?,
             "save" => self.save(d, db)?,
+            "history_add" => {
+                if !self.private {
+                    let (hid, ts) = db.add_history(&self.profile, text)?;
+                    self.receive(
+                        "history_add",
+                        json!({"id": hid, "url": text, "ts": ts}),
+                    );
+                }
+            }
+            "history_del" => {
+                if let Some(hid) = d.as_i64() {
+                    db.delete_history(&self.profile, hid)?;
+                }
+            }
+            "history_clear" => db.clear_history(&self.profile)?,
+            "history_clear_from" => {
+                if let Some(cutoff) = d.as_i64() {
+                    db.clear_history_from(&self.profile, cutoff)?;
+                }
+            }
             "min" => self.window.set_minimized(true),
             "drag" => self.window.drag_window()?,
             "max" => self.window.set_maximized(!self.window.is_maximized()),
@@ -269,6 +389,8 @@ impl Browser {
                     "png" => ("png", &["png"]),
                     "logo" => ("logo", &["png", "ico"]),
                     "sound" => ("sound", &["ogg", "wav", "mp3"]),
+                    "bgimg" => ("bgimg", &["png", "jpg", "jpeg", "webp"]),
+                    "avatar" => ("avatar", &["png", "jpg", "jpeg", "webp"]),
                     _ => return Ok(()),
                 };
                 if let Some(path) = rfd::FileDialog::new().add_filter(k, types).pick_file() {
@@ -283,16 +405,27 @@ impl Browser {
                         if img.width() > 8192 || img.height() > 8192 {
                             bail!("Изображение слишком большое")
                         }
-                        if image::guess_format(&bytes)? == image::ImageFormat::Ico {
-                            "image/x-icon"
-                        } else {
-                            "image/png"
+                        match image::guess_format(&bytes)? {
+                            image::ImageFormat::Ico => "image/x-icon",
+                            image::ImageFormat::Jpeg => "image/jpeg",
+                            image::ImageFormat::WebP => "image/webp",
+                            _ => "image/png",
                         }
                     };
-                    self.receive(
-                        k,
-                        json!(format!("data:{mime};base64,{}", STANDARD.encode(bytes))),
-                    )
+                    // Аватарку сразу уменьшаем до 256×256 — так она занимает
+                    // в разы меньше места в локальной БД и памяти.
+                    let payload = if k == "avatar" {
+                        let img = image::load_from_memory(&bytes)?.thumbnail(256, 256);
+                        let mut buf = Vec::new();
+                        img.write_to(
+                            &mut std::io::Cursor::new(&mut buf),
+                            image::ImageFormat::Png,
+                        )?;
+                        format!("data:image/png;base64,{}", STANDARD.encode(buf))
+                    } else {
+                        format!("data:{mime};base64,{}", STANDARD.encode(bytes))
+                    };
+                    self.receive(k, json!(payload))
                 }
             }
             "vault" => {
@@ -321,8 +454,14 @@ impl Browser {
                 if let Some(p) = self.pages.values().next() {
                     p.view.clear_all_browsing_data()?;
                 } else {
+                    let inc = self.private
+                        || self
+                            .pages
+                            .get(&self.current)
+                            .map(|p| p.inc)
+                            .unwrap_or(false);
                     let temp = WebViewBuilder::new_with_web_context(&mut self.ctx)
-                        .with_incognito(self.private)
+                        .with_incognito(inc)
                         .with_visible(false)
                         .build_as_child(&self.window)?;
                     temp.clear_all_browsing_data()?;
@@ -347,5 +486,33 @@ impl Browser {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_url;
+
+    #[test]
+    fn normalization() {
+        assert_eq!(normalize_url("youtube.com"), "https://youtube.com");
+        assert_eq!(normalize_url("  vk.com/feed "), "https://vk.com/feed");
+        assert_eq!(
+            normalize_url("https://example.com/a"),
+            "https://example.com/a"
+        );
+        assert_eq!(
+            normalize_url("localhost:8080/dev"),
+            "http://localhost:8080/dev"
+        );
+        assert_eq!(
+            normalize_url("hello world"),
+            "https://www.google.com/search?q=hello%20world"
+        );
+        assert_eq!(
+            normalize_url("один"),
+            "https://www.google.com/search?q=%D0%BE%D0%B4%D0%B8%D0%BD"
+        );
+        assert_eq!(normalize_url(""), "");
     }
 }

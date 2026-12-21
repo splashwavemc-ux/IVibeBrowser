@@ -1,5 +1,11 @@
 import Vault from "./Vault";
-import { useEffect, useState, useRef, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  useRef,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import * as I from "lucide-react";
 import {
   SiYoutube,
@@ -22,6 +28,12 @@ const engines: Record<string, string> = {
   DuckDuckGo: "https://duckduckgo.com/?q=",
   Bing: "https://www.bing.com/search?q=",
 };
+const rgbPresets: [string, string[]][] = [
+  ["Радуга", ["#ff5555", "#ffeeaa", "#55ffff"]],
+  ["Океан", ["#22d3ee", "#3b82f6", "#818cf8"]],
+  ["Закат", ["#f97316", "#ec4899", "#a855f7"]],
+  ["Неон", ["#00ff88", "#00e5ff", "#ff00aa"]],
+];
 const sites = [
   ["YouTube", "youtube.com"],
   ["Telegram", "web.telegram.org"],
@@ -41,7 +53,7 @@ const brands: Record<string, ReactNode> = {
 const names = [
   "Новая вкладка",
   "Новое окно",
-  "Новое окно инкогнито",
+  "Новая вкладка инкогнито",
   "Закладки и списки",
   "История",
   "Скачивания",
@@ -57,7 +69,6 @@ const names = [
   "Справка",
   "Выход",
   "Добавить сайт",
-  "Звуки природы",
   "Профиль",
   "Поисковая система",
 ];
@@ -80,19 +91,32 @@ const icons = [
   I.CircleHelp,
   I.LogOut,
 ];
-const fresh = () => ({
+const fresh = (inc = false) => ({
   id: Math.random().toString(36).slice(2),
   url: "",
   back: [] as string[],
   next: [] as string[],
+  inc,
 });
 type Tab = ReturnType<typeof fresh>;
+type Hist = { id: number; url: string; ts: number };
+function normalizeHistory(raw: any): Hist[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Hist[] = [];
+  raw.forEach((e: any, i: number) => {
+    if (Array.isArray(e) && typeof e[0] === "string")
+      out.push({ id: -(i + 1), url: e[0], ts: Number(e[1]) || 0 });
+    else if (e && typeof e.url === "string")
+      out.push({ id: Number(e.id) || -(i + 1), url: e.url, ts: Number(e.ts) || 0 });
+  });
+  return out.slice(0, 1500);
+}
 const initial = {
   completed: {} as Record<string, string>,
   brand: "Orbit",
   engine: "Google",
   sites,
-  history: [] as string[][],
+  history: [] as Hist[],
   favorites: [] as string[],
   reading: [] as string[],
   logo: "",
@@ -101,16 +125,19 @@ const initial = {
   x: 10,
   y: 20,
   video: "",
+  bgimg: "",
   rgb: false,
   speed: 5,
+  rgbColors: ["#ff5555", "#ffeeaa", "#55ffff"],
   light: false,
   bar: false,
   record: true,
   timer: 5,
-  ai: "https://chatgpt.com",
   script: "",
   css: "",
   vault: "",
+  userName: "",
+  avatar: "",
   tabs: [fresh()],
   active: 0,
 };
@@ -145,6 +172,37 @@ function btn(title: string, icon: ReactNode, fn: () => void, cls = "") {
   );
 }
 const host = (s: string) => s.split("/")[2] || names[0];
+/**
+ * Строгая нормализация введённого адреса:
+ * - домен без протокола (youtube.com, vk.com) -> https://...,
+ *   localhost и IP-литералы -> http://...;
+ * - строка с пробелами или без точки -> поисковый запрос
+ *   в выбранную систему (encodeURIComponent = percent-encoding).
+ */
+function normalizeUrl(raw: string, engineUrl: string): string {
+  let s = raw.trim();
+  if (!s) return "";
+  if (s.startsWith("//")) s = s.slice(2);
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s))
+    return /^https?:\/\//i.test(s) ? s : engineUrl + encodeURIComponent(s);
+  if (/\s/.test(s)) return engineUrl + encodeURIComponent(s);
+  const host = (s.split(/[/?#]/)[0] || "").split(":")[0];
+  const lower = host.toLowerCase();
+  const isLocal =
+    lower === "localhost" ||
+    lower === "127.0.0.1" ||
+    lower === "[::1]" ||
+    /^192\.168\./.test(lower) ||
+    /^10\./.test(lower) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(lower);
+  const isIP = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+  if (!isLocal && !isIP && !lower.includes("."))
+    return engineUrl + encodeURIComponent(s);
+  if (!isIP && lower !== "[::1]" && !/^[a-z0-9.\-]+$/i.test(host))
+    return engineUrl + encodeURIComponent(s);
+  if (host.includes("..")) return engineUrl + encodeURIComponent(s);
+  return (isLocal || isIP ? "http://" : "https://") + s;
+}
 function youtube(s: string) {
   const id = s.match(
     /(?:youtu\.be\/|youtube\.com\/(?:.*v=|embed\/|shorts\/))([\w-]{11})/,
@@ -199,11 +257,23 @@ async function vault(key: string, data: string, lock: boolean) {
       );
 }
 export default function App() {
-  const [p, set] = useState<typeof initial>(() => ({
+  const [p, set] = useState<typeof initial>(() => {
+    const merged: any = {
       ...initial,
       ...(!priv &&
         (native ? w.initial : JSON.parse(localStorage.orbit || "{}"))),
-    })),
+    };
+    delete merged.ai; // поле «Адрес ИИ-помощника» удалено
+    merged.history = normalizeHistory(merged.history);
+    if (!Array.isArray(merged.rgbColors) || merged.rgbColors.length < 3)
+      merged.rgbColors = [...initial.rgbColors];
+    merged.tabs = (
+      Array.isArray(merged.tabs) && merged.tabs.length ? merged.tabs : [fresh()]
+    ).map((t: any) => ({ ...fresh(), ...t, inc: !!t?.inc }));
+    if (!(merged.active >= 0 && merged.active < merged.tabs.length))
+      merged.active = 0;
+    return merged as typeof initial;
+  }),
     update = (patch: Partial<typeof initial>) =>
       set((old) => ({ ...old, ...patch }));
   const [panel, show] = useState(-1),
@@ -215,23 +285,42 @@ export default function App() {
     [toast, notify] = useState(""),
     [qr, code] = useState(""),
     [zoom, scale] = useState(100),
-    [music, sound] = useState(0),
     [closed, store] = useState<Tab[]>([]),
     [mini, minimize] = useState(false),
     [downloads, files] = useState<Record<string, string>>(p.completed),
     [period, range] = useState(0),
     [clear, select] = useState([true, false, false]),
-    [awake, status] = useState<string[]>([]);
+    [awake, status] = useState<string[]>([]),
+    [confirmHist, setConfirmHist] = useState(false),
+    [profName, setProfName] = useState(""),
+    [avatarDraft, setAvatarDraft] = useState("");
   const audio = useRef<HTMLAudioElement | null>(null),
     timer = useRef(0),
     bar = useRef<HTMLInputElement>(null),
+    returnTo = useRef<{ panel: number; active: number } | null>(null),
     current = p.tabs[p.active],
     url = current.url,
     open = (i: number) => {
+      if ((i === 13 || i === 14) && panel !== i)
+        returnTo.current = { panel, active: p.active };
+      if (i === 18) {
+        setProfName(p.userName || "");
+        setAvatarDraft(p.avatar || "");
+      }
+      if (i === 4) setConfirmHist(false);
       input("");
       value("");
       show(i);
     };
+  function backFromSettings() {
+    const b = returnTo.current;
+    returnTo.current = null;
+    if (b)
+      update({
+        active: Math.min(Math.max(0, b.active), p.tabs.length - 1),
+      });
+    show(b && b.panel >= 0 && b.panel !== 20 ? b.panel : -1);
+  }
   const info = (s: string) => {
     notify(s);
     clearTimeout(timer.current);
@@ -266,30 +355,43 @@ export default function App() {
     } else info("Нет закрытых вкладок");
   }
   function go(s: string, dir = 0) {
-    s = s.trim();
-    if (!s && !dir) return;
-    let dest = !s
-      ? ""
-      : /^https?:\/\//i.test(s)
-        ? s
-        : /^(localhost|[^\s/]+\.[^\s/]+)(:\d+)?(\/.*)?$/.test(s)
-          ? "https://" + s
-          : engines[p.engine] + encodeURIComponent(s);
+    if (!s.trim() && !dir) return;
+    const engineUrl = engines[p.engine] || engines.Google;
+    let dest = dir !== 0 ? s.trim() : normalizeUrl(s, engineUrl);
     if (dest) {
       try {
         dest = new URL(dest).href;
       } catch {
-        return info("Проверьте адрес");
+        return info("Проверьте адрес или запрос");
       }
     }
+    const recordVisit = (d: string) => {
+      // Инкогнито-вкладки и приватные окна в журнал не пишем.
+      if (priv || current.inc || !p.record) return;
+      if (native) send("history_add", d);
+      else
+        update({
+          history: [
+            { id: -Date.now(), url: d, ts: Date.now() },
+            ...p.history,
+          ].slice(0, 1500),
+        });
+    };
     open(-1);
     search("");
-    const history =
-      dest && !priv && p.record
-        ? [[dest, String(Date.now())], ...p.history].slice(0, 1500)
-        : p.history;
-    if (!native && dest) {
-      update({ history });
+    if (dest && dir === 0 && dest === url) {
+      // Адрес совпадает с уже открытым: перезагружаем, а не «теряем» переход
+      // (раньше состояние не менялось и эффект навигации не срабатывал).
+      recordVisit(dest);
+      if (native) send("reload");
+      else {
+        window.open(dest, "_blank", "noopener,noreferrer");
+        address("");
+      }
+      return;
+    }
+    if (dir === 0) recordVisit(dest);
+    if (!native && dest && dir === 0) {
       window.open(dest, "_blank", "noopener,noreferrer");
       address("");
       return;
@@ -305,7 +407,7 @@ export default function App() {
             ? current.next.slice(1)
             : [],
     };
-    update({ tabs: p.tabs.map((x) => (x === current ? t : x)), history });
+    update({ tabs: p.tabs.map((x) => (x === current ? t : x)) });
   }
   function full() {
     if (native) send("full");
@@ -317,33 +419,39 @@ export default function App() {
   }
   function action(i: number) {
     if (!i) tab();
-    else if (i < 3) {
-      if (native) send("window", i === 2 ? true : w.profile);
-      else
-        window.open(
-          location.href.split("#")[0] + (i === 2 ? "#private" : ""),
-          "_blank",
-          "noopener",
-        );
+    else if (i === 1) {
+      if (native) send("window", w.profile);
+      else window.open(location.href.split("#")[0], "_blank", "noopener");
       open(-1);
+    } else if (i === 2) {
+      // Новая вкладка инкогнито внутри уже открытого окна — без нового
+      // процесса/приложения; изолированный контекст на стороне Rust.
+      tab(fresh(true));
     } else if (i === 16) {
       if (native) send("exit");
       else minimize(true);
       open(-1);
     } else open(i);
   }
-  function pick(k: "logo" | "png" | "sound") {
+  function pick(k: "logo" | "png" | "sound" | "bgimg" | "avatar") {
     if (native) return send("pick", k);
     const el = document.createElement("input");
     el.type = "file";
     el.accept =
-      k === "sound" ? ".wav,.mp3,.ogg" : k === "logo" ? ".ico,.png" : ".png";
+      k === "sound"
+        ? ".wav,.mp3,.ogg"
+        : k === "logo"
+          ? ".ico,.png"
+          : ".png,.jpg,.jpeg,.webp";
     el.onchange = () => {
       const f = el.files?.[0];
       if (!f) return;
-      if (f.size > 3000000) return info("Выберите файл до 3 МБ");
+      if (f.size > 4000000) return info("Выберите файл до 4 МБ");
       const r = new FileReader();
-      r.onload = () => update({ [k]: r.result });
+      r.onload = () =>
+        k === "avatar"
+          ? setAvatarDraft(String(r.result))
+          : update({ [k]: r.result });
       r.readAsDataURL(f);
     };
     el.click();
@@ -354,7 +462,11 @@ export default function App() {
   }, []);
   useEffect(() => {
     document.title = p.brand + " — " + host(url);
-    if (native) send("save", p);
+    if (native) {
+      const rest: any = { ...p };
+      delete rest.history;
+      send("save", rest);
+    }
     else if (!priv) {
       try {
         localStorage.orbit = JSON.stringify(p);
@@ -371,6 +483,7 @@ export default function App() {
   useEffect(() => {
     send("view", {
       id: current.id,
+      inc: !!current.inc,
       url,
       ids: p.tabs.map((x) => x.id),
       hidden: panel !== -1,
@@ -400,37 +513,6 @@ export default function App() {
     else audio.current = null;
   }, [p.sound]);
   useEffect(() => {
-    if (!music || url) return;
-    const ctx = new AudioContext(),
-      buf = ctx.createBuffer(1, ctx.sampleRate * 5, ctx.sampleRate),
-      a = buf.getChannelData(0);
-    for (let i = 0; i < a.length; i++) a[i] = Math.random() * 2 - 1;
-    const source = ctx.createBufferSource(),
-      gain = ctx.createGain(),
-      filter = ctx.createBiquadFilter();
-    filter.frequency.value = [0, 1600, 270, 600][music];
-    source.buffer = buf;
-    source.loop = true;
-    source.connect(filter).connect(gain).connect(ctx.destination);
-    source.start();
-    gain.gain.value = 0.14;
-    const id = setInterval(
-      () =>
-        gain.gain.setTargetAtTime(
-          music === 1
-            ? 0.14
-            : 0.22 + 0.16 * Math.sin(Date.now() / (music === 2 ? 1800 : 900)),
-          ctx.currentTime,
-          0.2,
-        ),
-      150,
-    );
-    return () => {
-      clearInterval(id);
-      ctx.close();
-    };
-  }, [music, url]);
-  useEffect(() => {
     w.eventOrbit = (k: string, d: any) => {
       if (k === "awake") status(d);
       else if (k === "vault") {
@@ -452,7 +534,12 @@ export default function App() {
           });
       } else if (k === "info") info(d);
       else if (k === "key") key(d);
-      else if (["logo", "png", "sound"].includes(k)) update({ [k]: d });
+      else if (k === "history_add")
+        update({
+          history: [d, ...p.history.filter((x) => x.id !== d.id)].slice(0, 1500),
+        });
+      else if (k === "avatar") setAvatarDraft(d);
+      else if (["logo", "png", "sound", "bgimg"].includes(k)) update({ [k]: d });
     };
     function key(e: any) {
       const k = e.key.toLowerCase();
@@ -475,7 +562,7 @@ export default function App() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  const field = (label: string, k: "brand" | "video" | "ai") => (
+  const field = (label: string, k: "brand" | "video") => (
     <label>
       {label}
       <input value={p[k]} onChange={(e) => update({ [k]: e.target.value })} />
@@ -571,11 +658,24 @@ export default function App() {
           {p.tabs.map((t, i) => (
             <div
               key={t.id}
-              className={"tab " + (i === p.active ? "active" : "")}
+              className={
+                "tab " +
+                (i === p.active ? "active " : "") +
+                (priv || t.inc ? "inc" : "")
+              }
             >
               <button onClick={() => update({ active: i })}>
-                {priv ? <I.Glasses /> : t.url ? <I.Globe /> : <I.LayoutGrid />}
-                <span>{host(t.url)}</span>
+                {priv || t.inc ? (
+                  <I.Glasses />
+                ) : t.url ? (
+                  <I.Globe />
+                ) : (
+                  <I.LayoutGrid />
+                )}
+                <span>
+                  {priv || t.inc ? "Инкогнито · " : ""}
+                  {host(t.url)}
+                </span>
               </button>
               {btn("Закрыть вкладку", <I.X />, () => close(i))}
             </div>
@@ -633,13 +733,24 @@ export default function App() {
           {btn("Скачивания", <I.Download />, () => open(5))}
           {btn("Расширения", <I.Puzzle />, () => open(8))}
           <i />
-          {btn(
-            "Профиль",
-            priv ? <I.Glasses /> : <I.UserRound />,
-            () => open(19),
-            "avatar",
-          )}
-          {btn("Меню", <I.Menu />, () => open(21))}
+          <button
+            className="avatar avatar-wrap"
+            title="Профиль"
+            aria-label="Профиль"
+            onClick={() => open(18)}
+          >
+            {p.avatar ? (
+              <img className="avatar-img" src={p.avatar} alt="" />
+            ) : priv ? (
+              <I.Glasses />
+            ) : (
+              <I.UserRound />
+            )}
+            <span className="avatar-name">
+              {priv ? "Инкогнито" : p.userName?.trim() || w.profile || "Профиль"}
+            </span>
+          </button>
+          {btn("Меню", <I.Menu />, () => open(20))}
         </div>
         {p.bar && (
           <div className="bookbar">
@@ -656,7 +767,18 @@ export default function App() {
       <main>
         {!url && (
           <>
-            {p.video &&
+            {p.bgimg ? (
+              <div
+                className="bg"
+                style={{
+                  backgroundImage: `url("${p.bgimg}")`,
+                  backgroundSize: "cover",
+                  backgroundPosition: "center",
+                  backgroundRepeat: "no-repeat",
+                }}
+              />
+            ) : (
+              p.video &&
               (youtube(p.video) ? (
                 <iframe
                   key={p.video}
@@ -677,7 +799,8 @@ export default function App() {
                     onError={() => info("Видео недоступно")}
                   />
                 )
-              ))}
+              ))
+            )}
             <section style={{ transform: `scale(${zoom / 100})` }}>
               <div className="clock">
                 {now.toLocaleTimeString("ru", {
@@ -694,7 +817,14 @@ export default function App() {
               </div>
               <div
                 className={"search " + (p.rgb ? "rgb" : "")}
-                style={{ animationDuration: p.speed + "s" }}
+                style={
+                  {
+                    animationDuration: p.speed + "s",
+                    "--ra": p.rgbColors[0],
+                    "--rb": p.rgbColors[1],
+                    "--rc": p.rgbColors[2],
+                  } as CSSProperties
+                }
               >
                 {btn(
                   "Выбрать поиск",
@@ -706,7 +836,7 @@ export default function App() {
                     )}
                     <I.ChevronDown size={14} />
                   </>,
-                  () => open(20),
+                  () => open(19),
                 )}
                 <input
                   placeholder="Поиск в интернете"
@@ -791,11 +921,6 @@ export default function App() {
               />
             )}
             <footer>
-              <button onClick={() => open(18)}>
-                <I.AudioLines />
-                {["Звуки природы", "Дождь", "Ветер", "Прибой"][music]}
-                <I.ChevronUp size={15} />
-              </button>
               <button onClick={() => open(13)}>
                 <I.SlidersHorizontal />
                 Настроить
@@ -806,13 +931,13 @@ export default function App() {
       </main>
       {panel >= 0 && (
         <div
-          className={"overlay " + (panel === 21 ? "menu" : "")}
+          className={"overlay " + (panel === 20 ? "menu" : "")}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) open(-1);
           }}
         >
           <article>
-            {panel === 21 ? (
+            {panel === 20 ? (
               icons.map((Icon, i) => (
                 <button key={i} onClick={() => action(i)}>
                   <Icon />
@@ -822,6 +947,11 @@ export default function App() {
             ) : (
               <>
                 <div className="row">
+                  {(panel === 13 || panel === 14) && (
+                    <button onClick={backFromSettings} title="Назад к предыдущей странице">
+                      <I.ArrowLeft /> Назад
+                    </button>
+                  )}
                   <h2>{names[panel]}</h2>
                   {btn("Закрыть", <I.X />, () => open(-1))}
                 </div>
@@ -855,15 +985,52 @@ export default function App() {
                     <button onClick={restore}>
                       Восстановить вкладку · Ctrl+Shift+T
                     </button>
+                    {confirmHist ? (
+                      <div className="row">
+                        <small>Удалить всю историю без восстановления?</small>
+                        <button onClick={() => setConfirmHist(false)}>
+                          Отмена
+                        </button>
+                        <button
+                          className="danger"
+                          onClick={() => {
+                            if (native) send("history_clear");
+                            update({ history: [] });
+                            setConfirmHist(false);
+                            info("История очищена");
+                          }}
+                        >
+                          Удалить всю историю
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        disabled={!p.history.length}
+                        onClick={() => setConfirmHist(true)}
+                      >
+                        <I.Trash2 /> Очистить всю историю
+                      </button>
+                    )}
                     {!p.history.length && <small>История пуста</small>}
-                    {p.history.map(([s, d], i) => {
+                    {p.history.map((h) => {
                       const label =
-                        new Date(+d).toLocaleString("ru") + " · " + s;
+                        new Date(h.ts).toLocaleString("ru") + " · " + h.url;
                       return (
                         label.toLowerCase().includes(text.toLowerCase()) && (
-                          <button key={i} onClick={() => go(s)}>
-                            {label}
-                          </button>
+                          <div className="row" key={h.id}>
+                            <button onClick={() => go(h.url)}>{label}</button>
+                            {btn(
+                              "Удалить запись",
+                              <I.Trash2 />,
+                              () => {
+                                if (native) send("history_del", h.id);
+                                update({
+                                  history: p.history.filter((x) => x.id !== h.id),
+                                });
+                                info("Запись удалена из истории");
+                              },
+                            )}
+                          </div>
                         )
                       );
                     })}
@@ -943,13 +1110,16 @@ export default function App() {
                     <button
                       onClick={() => {
                         if (clear[0]) {
-                          update({
-                            history: p.history.filter(
-                              ([, d]) =>
-                                period &&
-                                Date.now() - Number(d) > period * 3600000,
-                            ),
-                          });
+                          if (!period) {
+                            if (native) send("history_clear");
+                            update({ history: [] });
+                          } else {
+                            const cutoff = Date.now() - period * 3600000;
+                            if (native) send("history_clear_from", cutoff);
+                            update({
+                              history: p.history.filter((x) => x.ts < cutoff),
+                            });
+                          }
                           store([]);
                         }
                         if (clear[1]) update({ favorites: [], reading: [] });
@@ -1087,19 +1257,64 @@ export default function App() {
                 )}
                 {panel === 13 && (
                   <>
+                    <div className="row">
+                      <button onClick={() => pick("bgimg")}>
+                        <I.Image />
+                        {p.bgimg ? "Сменить фото фона" : "Фото на задний фон"}
+                      </button>
+                      {p.bgimg &&
+                        btn("Убрать фото фона", <I.Trash2 />, () =>
+                          update({ bgimg: "" }),
+                        )}
+                    </div>
+                    <small>
+                      Статичное изображение (.png, .jpg, .jpeg, .webp)
+                      растягивается на весь фон (cover), сохраняется в
+                      локальной БД и имеет приоритет над видеофоном.
+                    </small>
                     {field("Видеофон · YouTube, MP4 или WebM", "video")}
                     {check("RGB-подсветка", "rgb")}
                     {p.rgb && (
-                      <label>
-                        Длительность цикла · {p.speed} с
-                        <input
-                          type="range"
-                          min="1"
-                          max="15"
-                          value={p.speed}
-                          onChange={(e) => update({ speed: +e.target.value })}
-                        />
-                      </label>
+                      <>
+                        <div className="row">
+                          {p.rgbColors.map((c, i) => (
+                            <label className="colorpick" key={i}>
+                              Цвет {i + 1}
+                              <input
+                                type="color"
+                                value={c}
+                                onChange={(e) =>
+                                  update({
+                                    rgbColors: p.rgbColors.map((x, j) =>
+                                      j === i ? e.target.value : x,
+                                    ),
+                                  })
+                                }
+                              />
+                            </label>
+                          ))}
+                        </div>
+                        <div className="row">
+                          {rgbPresets.map(([pname, cols]) => (
+                            <button
+                              key={pname}
+                              onClick={() => update({ rgbColors: [...cols] })}
+                            >
+                              {pname}
+                            </button>
+                          ))}
+                        </div>
+                        <label>
+                          Длительность цикла · {p.speed} с
+                          <input
+                            type="range"
+                            min="1"
+                            max="15"
+                            value={p.speed}
+                            onChange={(e) => update({ speed: +e.target.value })}
+                          />
+                        </label>
+                      </>
                     )}
                     {(["sound", "png"] as const).map((k, i) => (
                       <div key={k} className="row">
@@ -1139,8 +1354,6 @@ export default function App() {
                         }
                       />
                     </label>
-                    {field("Адрес ИИ-помощника", "ai")}
-                    <button onClick={() => go(p.ai)}>Открыть помощника</button>
                   </>
                 )}
                 {panel === 15 && (
@@ -1212,28 +1425,67 @@ export default function App() {
                     ))}
                   </>
                 )}
-                {panel === 18 &&
-                  ["Выкл.", "Дождь", "Ветер", "Прибой"].map((s, i) => (
+                {panel === 18 && (
+                  <>
+                    <div className="profile-head">
+                      {avatarDraft ? (
+                        <img className="profile-ava" src={avatarDraft} alt="" />
+                      ) : (
+                        <span className="profile-ava placeholder">
+                          {priv ? <I.Glasses /> : <I.UserRound />}
+                        </span>
+                      )}
+                      <strong>
+                        {priv
+                          ? "Инкогнито"
+                          : profName.trim() || w.profile || "Локальный профиль"}
+                      </strong>
+                    </div>
+                    <label>
+                      Имя (никнейм)
+                      <input
+                        value={profName}
+                        maxLength={40}
+                        placeholder="Как к вам обращаться"
+                        onChange={(e) => setProfName(e.target.value)}
+                      />
+                    </label>
+                    <div className="row">
+                      <button onClick={() => pick("avatar")}>
+                        <I.Upload />
+                        {avatarDraft ? "Сменить аватарку" : "Загрузить аватарку"}
+                      </button>
+                      {avatarDraft &&
+                        btn("Убрать аватарку", <I.Trash2 />, () =>
+                          setAvatarDraft(""),
+                        )}
+                    </div>
+                    <small>
+                      Аватарка .png, .jpg, .jpeg или .webp (до 4 МБ)
+                      уменьшается до 256×256. Всё хранится только локально,
+                      в SQLite, и не сбрасывается после перезапуска.
+                    </small>
                     <button
-                      key={s}
                       onClick={() => {
-                        sound(i);
+                        update({
+                          userName: profName.trim(),
+                          avatar: avatarDraft,
+                        });
+                        info(
+                          priv
+                            ? "В режиме инкогнито профиль не сохраняется"
+                            : "Профиль сохранён",
+                        );
                         open(-1);
                       }}
                     >
-                      {music === i ? <I.Check /> : <I.AudioLines />}
-                      {s}
+                      <I.Check /> Сохранить
                     </button>
-                  ))}
-                {panel === 19 && (
-                  <>
-                    <strong>
-                      {priv ? "Инкогнито" : w.profile || "Локальный профиль"}
-                    </strong>
                     {native && (
                       <>
+                        <small>Отдельные профили сайтов (окна):</small>
                         <input
-                          placeholder="Имя локального профиля"
+                          placeholder="Имя профиля окна"
                           maxLength={40}
                           onChange={(e) => input(e.target.value)}
                         />
@@ -1254,7 +1506,7 @@ export default function App() {
                     <button onClick={() => open(6)}>Хранилище паролей</button>
                   </>
                 )}
-                {panel === 20 && engine}
+                {panel === 19 && engine}
               </>
             )}
           </article>
