@@ -682,6 +682,10 @@ export default function App() {
             ...old,
             completed: { ...old.completed, [key]: rec },
           }));
+      } else if (k === "background_reset") {
+        // Rust очистил фон в SQLite — синхронизируем состояние:
+        // Speed Dial сразу теряет видео/фото и показывает дефолт.
+        update({ bgimg: d?.bgimg || "", video: d?.video || "" });
       } else if (k === "download_dir") {
         update({ downloadDir: d });
       } else if (k === "location") {
@@ -1677,6 +1681,13 @@ export default function App() {
                         btn("Убрать фото фона", <I.Trash2 />, () =>
                           update({ bgimg: "" }),
                         )}
+                      {(p.bgimg || p.video) &&
+                        btn("Сбросить фон", <I.RotateCcw />, () => {
+                          // Сразу убираем фон в интерфейсе; Rust по команде
+                          // reset_background затирает его в SQLite.
+                          update({ bgimg: "", video: "" });
+                          if (native) send("reset_background");
+                        })}
                     </div>
                     <small>
                       Статичное изображение (.png, .jpg, .jpeg, .webp)

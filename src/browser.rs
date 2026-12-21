@@ -1079,6 +1079,26 @@ impl Browser {
             "back" => {
                 self.go_back();
             }
+            "reset_background" => {
+                // Сброс фона стартовой страницы: затираем пути/ссылки
+                // пользовательского фото и видео в SQLite (KV-состояние
+                // профиля) и уведомляем фронт — Speed Dial мгновенно
+                // возвращается к стандартному фону SplashWaveMC.
+                if !self.private {
+                    let mut state: Value =
+                        serde_json::from_str(&db.load(&self.profile))
+                            .unwrap_or_else(|_| json!({}));
+                    if let Some(obj) = state.as_object_mut() {
+                        obj.insert("bgimg".into(), json!(""));
+                        obj.insert("video".into(), json!(""));
+                    }
+                    db.save(&self.profile, &state.to_string())?;
+                }
+                self.receive(
+                    "background_reset",
+                    json!({"bgimg": "", "video": ""}),
+                );
+            }
             "reorder_tabs" => {
                 // Перестановка вкладок drag-and-drop. Фронт уже применил порядок
                 // локально; здесь фиксируем тот же в self.tab_ids — по готовому
