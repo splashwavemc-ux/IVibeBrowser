@@ -1032,7 +1032,7 @@ fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
             x - 2,
             y - 2,
             w + 4,
-            h + 12,
+            h + 4,
             SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOSENDCHANGING,
         );
         // Нижний край: поднимаем окно поверх пикселей панели задач
@@ -1505,6 +1505,10 @@ impl Browser {
     /// заголовок при потере фокуса. Вне fullscreen — no-op.
     pub fn reassert_fullscreen(&mut self) {
         if self.manual_fs || self.is_video_fullscreen {
+            // Страховка: только флаг WS_THICKFRAME снят (родной стиль
+            // tao не трогаем) — после Alt+Tab прозрачной зоны
+            // ресайза по краям не появляется.
+            set_win32_resizable(&self.window, false);
             if let Some(mon) = self
                 .window
                 .current_monitor()
@@ -1602,18 +1606,16 @@ impl Browser {
                                 } else {
                                     (top as f64 * self.window.scale_factor()).round() as i32
                                 };
-                                // Те же +4px запаса, что и у окна:
-                                // видеопоток доходит до самого края.
+                                // Те же +4px запаса, что и у окна
+                                // (WS_THICKFRAME снят — 7px прозрачной
+                                // зоны ресайза больше нет): видеопоток
+                                // доходит до самого края экрана.
                                 let _ = unsafe {
                                     p.view.controller().SetBounds(RECT {
-                                        left: -2,
-                                        top: if self.is_video_fullscreen {
-                                            -2
-                                        } else {
-                                            top_phys
-                                        },
+                                        left: 0,
+                                        top: top_phys,
                                         right: mw + 4,
-                                        bottom: mh + 12,
+                                        bottom: mh + 4,
                                     })
                                 };
                             }
