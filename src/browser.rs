@@ -787,6 +787,10 @@ pub struct Browser {
     /// Сохранённая геометрия окна для ручного полноэкранного режима:
     /// (позиция, размер, было ли окно максимизировано); None = обычный режим.
     fs_saved: Option<(PhysicalPosition<i32>, PhysicalSize<u32>, bool)>,
+    /// Сохранённые GWL_STYLE/GWL_EXSTYLE окна до входа в fullscreen
+    /// (Windows): на время fullscreen стиль заменяется на чистый
+    /// WS_POPUP|WS_VISIBLE без DWM-рамки, при выходе восстанавливается.
+    saved_win_style: Option<(i32, i32)>,
     /// Момент последнего переключения полноэкранного режима (дебаунс:
     /// одна F11 может прийти и из tao, и из JS-перехвата страницы).
     fs_last_toggle: Option<Instant>,
@@ -933,12 +937,13 @@ fn window_hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
     ))
 }
 /// Полноэкранный режим по-правильному, без always_on_top (он ломал
-/// Alt+Tab): окно строго по монитору, SetWindowPos с HWND_TOP —
-/// окно становится верхним в обычной (не topmost) группе z-order.
+/// Alt+Tab): окно строго по монитору (rcMonitor), SetWindowPos
+/// SWP_NOZORDER|FRAMECHANGED|SHOWWINDOW; z-order не трогаем —
+/// панель задач прячет MarkFullscreenWindow, окно поднимает фокус.
 #[cfg(target_os = "windows")]
 fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_TOP, SWP_FRAMECHANGED, SWP_SHOWWINDOW,
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOZORDER, SWP_SHOWWINDOW,
     };
     let Some(hwnd) = window_hwnd(window) else {
         return;
@@ -950,12 +955,12 @@ fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
     unsafe {
         let _ = SetWindowPos(
             hwnd,
-            Some(HWND_TOP),
+            None,
             x,
             y,
             w,
             h,
-            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
         );
     }
 }
@@ -1007,6 +1012,71 @@ fn set_win32_resizable(window: &Window, resizable: bool) {
 }
 #[cfg(not(target_os = "windows"))]
 fn set_win32_resizable(_window: &Window, _resizable: bool) {}
+/// Чистый стиль fullscreen-окна (Windows): WS_POPUP|WS_VISIBLE и
+/// расширенные стили рамок сняты — без 7-пиксельной невидимой
+/// DWM-рамки tao-окна (WM_NCCALCSIZE резервировал её по краям, и
+/// inner_size оказывался меньше монитора). Исходные GWL_STYLE/
+/// GWL_EXSTYLE сохраняются в saved при входе и возвращаются при
+/// выходе; повторный вход (F11 поверх видео и наоборот) сохранённое
+/// не перезаписывает.
+#[cfg(target_os = "windows")]
+fn set_win32_fullscreen_style(
+    window: &Window,
+    enter: bool,
+    saved: &mut Option<(i32, i32)>,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    unsafe extern "system" {
+        fn GetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32) -> i32;
+        fn SetWindowLongW(
+            hwnd: *mut std::ffi::c_void,
+            index: i32,
+            new_long: i32,
+        ) -> i32;
+    }
+    const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_POPUP: i32 = 0x8000_0000u32 as i32;
+    const WS_VISIBLE: i32 = 0x1000_0000;
+    // WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME
+    const EX_CLEAR: i32 = 0x0000_0100 | 0x0000_0200 | 0x0000_0001;
+    let Some(hwnd) = window_hwnd(window) else {
+        return;
+    };
+    unsafe {
+        let style = GetWindowLongW(hwnd.0, GWL_STYLE);
+        let ex = GetWindowLongW(hwnd.0, GWL_EXSTYLE);
+        if enter {
+            if saved.is_none() {
+                *saved = Some((style, ex));
+            }
+            SetWindowLongW(hwnd.0, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+            SetWindowLongW(hwnd.0, GWL_EXSTYLE, ex & !EX_CLEAR);
+        } else if let Some((s, e)) = saved.take() {
+            SetWindowLongW(hwnd.0, GWL_STYLE, s);
+            SetWindowLongW(hwnd.0, GWL_EXSTYLE, e);
+        } else {
+            return;
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        );
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn set_win32_fullscreen_style(
+    _window: &Window,
+    _enter: bool,
+    _saved: &mut Option<(i32, i32)>,
+) {}
 /// Нативно уведомляем панель задач Windows: ITaskbarList2::
 /// MarkFullscreenWindow(true) — Shell сам прячет панель задач под
 /// полноэкранным окном, а по Alt+Tab/Win свободно возвращает её и
@@ -1207,6 +1277,7 @@ impl Browser {
             current: String::new(),
             top: 92,
             fs_saved: None,
+            saved_win_style: None,
             fs_last_toggle: None,
             manual_fs: false,
             is_video_fullscreen: false,
@@ -1279,6 +1350,7 @@ impl Browser {
             mark_taskbar_fullscreen(&self.window, false);
             let was_html = self.is_video_fullscreen;
             if !was_html {
+                set_win32_fullscreen_style(&self.window, false, &mut self.saved_win_style);
                 set_win32_resizable(&self.window, true);
             }
             if was_html {
@@ -1302,6 +1374,7 @@ impl Browser {
             self.fs_saved = Some((pos, size, maximized));
             self.window.set_decorations(false);
             set_win32_resizable(&self.window, false);
+            set_win32_fullscreen_style(&self.window, true, &mut self.saved_win_style);
             if maximized {
                 self.window.set_maximized(false);
             }
@@ -1371,6 +1444,7 @@ impl Browser {
             }
             self.window.set_decorations(false);
             set_win32_resizable(&self.window, false);
+            set_win32_fullscreen_style(&self.window, true, &mut self.saved_win_style);
             if self.window.is_maximized() {
                 self.window.set_maximized(false);
             }
@@ -1408,6 +1482,7 @@ impl Browser {
                 }
             }
             mark_taskbar_fullscreen(&self.window, false);
+            set_win32_fullscreen_style(&self.window, false, &mut self.saved_win_style);
             set_win32_resizable(&self.window, true);
         }
         self.update_layout();
@@ -1441,11 +1516,43 @@ impl Browser {
         // При HTML5-fullscreen верхняя полоса скрыта: вкладка с видео
         // занимает всё окно от (0, 0) до (width, height).
         let top = self.eff_top();
+        // Полноэкранный режим: Rect вкладки задаём по ПОЛНОМУ
+        // прямоугольнику монитора (rcMonitor) в физических пикселях,
+        // а не по inner_size окна (невидимая DWM-рамка забирала
+        // 7-8px по краям). Видео-fs: весь монитор от (0, 0);
+        // ручной F11 с хромом: вся ширина, от низа хрома до низа
+        // монитора — каждый пиксель окна занят webview.
+        let fs_rect: Option<Rect> =
+            if self.is_video_fullscreen || self.manual_fs {
+                self.window
+                    .current_monitor()
+                    .or_else(|| self.window.primary_monitor())
+                    .map(|mon| {
+                        let ms = mon.size();
+                        let top_phys = if self.is_video_fullscreen {
+                            0
+                        } else {
+                            (top as f64 * self.window.scale_factor()).round() as u32
+                        };
+                        Rect {
+                            position: PhysicalPosition::new(0, top_phys).into(),
+                            size: PhysicalSize::new(
+                                ms.width.max(1),
+                                ms.height.saturating_sub(top_phys).max(1),
+                            )
+                            .into(),
+                        }
+                    })
+            } else {
+                None
+            };
         for (id, p) in self.pages.iter_mut() {
             let is_current = id == &self.current;
             let _ = p.view.set_visible(is_current);
             if is_current {
-                let _ = p.view.set_bounds(bounds(&self.window, top, shrink));
+                let _ = p.view.set_bounds(
+                    fs_rect.unwrap_or_else(|| bounds(&self.window, top, shrink)),
+                );
             }
         }
     }
