@@ -525,7 +525,7 @@ fn attach_video_fullscreen(view: &WebView, id: String, win: WindowId, proxy: Pro
     let _ = unsafe {
         wv.add_ContainsFullScreenElementChanged(
             &ContainsFullScreenElementChangedEventHandler::create(Box::new(
-                move |sender, _| unsafe {
+                move |sender, _| {
                     let on = sender
                         .as_ref()
                         .and_then(|s| {
@@ -2305,7 +2305,7 @@ impl Browser {
                         a.play()
                     }
                 };
-                match text.as_str() {
+                match text {
                     "typing" => play(&self.typing_sfx),
                     "click" => play(&self.click_sfx),
                     "newtab" => play(&self.newtab_sfx),
