@@ -1243,3 +1243,11 @@ footer button,
     opacity: 1;
   }
 }
+
+.tab-favicon {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  object-fit: contain;
+  flex-shrink: 0;
+}

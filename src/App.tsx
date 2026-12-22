@@ -125,6 +125,8 @@ const icons = [
 const fresh = (inc = false) => ({
   id: Math.random().toString(36).slice(2),
   url: "",
+  title: "",
+  fav: "",
   back: [] as string[],
   next: [] as string[],
   inc,
@@ -408,6 +410,33 @@ function TileFav({ name, link }: { name: string; link: string }) {
         onError={() => setStage(stage + 1)}
       />
     </b>
+  );
+}
+// Favicon открытой вкладки: сначала URL иконки, который передала
+// сама страница (page_meta из init-скрипта Rust), затем сервисы по
+// hostname (DuckDuckGo -> Google), в конце — стандартный глобус.
+function TabFav({ fav, url }: { fav?: string; url: string }) {
+  const [stage, setStage] = useState(0);
+  useEffect(() => setStage(0), [fav, url]);
+  const h = url.split("/")[2] || "";
+  const srcs = [
+    ...(fav ? [fav] : []),
+    ...(h
+      ? [
+          `https://icons.duckduckgo.com/ip3/${h}.ico`,
+          `https://www.google.com/s2/favicons?domain=${h}&sz=32`,
+        ]
+      : []),
+  ];
+  if (!srcs.length || stage >= srcs.length) return <I.Globe />;
+  return (
+    <img
+      key={stage}
+      className="tab-favicon"
+      src={srcs[stage]}
+      alt=""
+      onError={() => setStage(stage + 1)}
+    />
   );
 }
 function FxCanvas({ preset, density }: { preset: string; density: number }) {
@@ -1082,7 +1111,8 @@ export default function App() {
     return () => clearInterval(id);
   }, [p.ramOn, url]);
   useEffect(() => {
-    document.title = p.brand + " — " + host(url);
+    document.title =
+      p.brand + " — " + (current?.title || host(url));
     if (native) {
       const rest: any = { ...p };
       delete rest.history;
@@ -1140,6 +1170,17 @@ export default function App() {
       if (k === "awake") status(d);
       else if (k === "video_fullscreen") setVfs(d === true);
       else if (k === "manual_fullscreen") setMfs(d === true);
+      else if (k === "page_meta") {
+        const { id, title, fav } = d || {};
+        if (id)
+          update({
+            tabs: pRef.current.tabs.map((t) =>
+              t.id === id
+                ? { ...t, title: title || t.title, fav: fav || t.fav }
+                : t,
+            ),
+          });
+      }
       else if (k === "prompt_save_password") {
         // Rust прислал перехваченные логин/пароль со страницы. Если vault
         // разблокирован и точно такой же пароль уже сохранён — молчим.
@@ -1931,13 +1972,13 @@ export default function App() {
                 {priv || t.inc ? (
                   <I.Glasses />
                 ) : t.url ? (
-                  <I.Globe />
+                  <TabFav fav={t.fav} url={t.url} />
                 ) : (
                   <I.LayoutGrid />
                 )}
                 <span>
                   {priv || t.inc ? "Инкогнито · " : ""}
-                  {host(t.url)}
+                  {t.title || host(t.url)}
                 </span>
               </button>
               {btn("Закрыть вкладку", <I.X />, () => close(i))}
