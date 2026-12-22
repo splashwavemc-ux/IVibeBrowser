@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tao::{
-    dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event_loop::EventLoopWindowTarget,
     window::{Icon, Window, WindowBuilder, WindowId},
 };
@@ -849,11 +849,22 @@ const MENU_WIDTH: f64 = 300.;
 /// (синхронно с .overlay.internal article в CSS).
 const INTERNAL_WIDTH: f64 = 440.;
 fn bounds(win: &Window, top: u32, shrink_right: f64) -> Rect {
-    let s = win.inner_size().to_logical::<u32>(win.scale_factor());
-    let width = s.width.saturating_sub(shrink_right as u32);
+    // Только физические пиксели: раньше inner_size делился на
+    // scale_factor с усечением до u32 — при 125/150/175% это отрезало
+    // 1-2 физических пикселя по правому/нижнему краю, и в fullscreen
+    // сквозь щель просвечивал рабочий стол. top и shrink_right
+    // заданы в логических пикселях — умножаем на scale с round().
+    let sf = win.scale_factor();
+    let s = win.inner_size();
+    let top_phys = (top as f64 * sf).round() as u32;
+    let shrink_phys = (shrink_right * sf).round() as u32;
     Rect {
-        position: LogicalPosition::new(0, top).into(),
-        size: LogicalSize::new(width.max(1), s.height.saturating_sub(top).max(1)).into(),
+        position: PhysicalPosition::new(0, top_phys).into(),
+        size: PhysicalSize::new(
+            s.width.saturating_sub(shrink_phys).max(1),
+            s.height.saturating_sub(top_phys).max(1),
+        )
+        .into(),
     }
 }
 /// Гарантированная иконка главного окна в Диспетчере задач/на панели задач:
@@ -932,14 +943,20 @@ fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
     let Some(hwnd) = window_hwnd(window) else {
         return;
     };
+    // x/y/w/h приходят строго по полному прямоугольнику монитора
+    // (rcMonitor: его дают tao mon.position()/mon.size()). Добавляем
+    // 2px запаса по каждой стороне: у безрамочного окна DWM держит
+    // невидимую границу ресайза, и без запаса по краям оставались
+    // щели в несколько пикселей до рабочего стола. Лишние пиксели
+    // уезжают за край экрана и не видны.
     unsafe {
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOP),
-            x,
-            y,
-            w,
-            h,
+            x - 2,
+            y - 2,
+            w + 4,
+            h + 4,
             SWP_FRAMECHANGED | SWP_SHOWWINDOW,
         );
     }
