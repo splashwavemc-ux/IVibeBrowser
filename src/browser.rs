@@ -998,7 +998,7 @@ fn monitor_rect(
 }
 fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_TOP, SWP_FRAMECHANGED, SWP_SHOWWINDOW,
+        SetWindowPos, HWND_TOP, SWP_FRAMECHANGED, SWP_NOSENDCHANGING, SWP_SHOWWINDOW,
     };
     let Some(hwnd) = window_hwnd(window) else {
         return;
@@ -1017,7 +1017,10 @@ fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
             y,
             w,
             h,
-            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            // SWP_NOSENDCHANGING: tao не перехватывает
+            // WM_WINDOWPOSCHANGING и не сдвигает окно на величину
+            // невидимой рамки — окно встаёт ровно в rcMonitor.
+            SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOSENDCHANGING,
         );
     }
 }
@@ -1609,9 +1612,38 @@ impl Browser {
             let is_current = id == &self.current;
             let _ = p.view.set_visible(is_current);
             if is_current {
-                let _ = p.view.set_bounds(
-                    fs_rect.unwrap_or_else(|| bounds(&self.window, top, shrink)),
-                );
+                if let Some(rect) = fs_rect {
+                    let _ = p.view.set_bounds(rect);
+                    // И напрямую в контроллер WebView2 физические
+                    // пиксели монитора: wry set_bounds идёт через
+                    // логические координаты окна и мог оставлять
+                    // дыру по краям — SetBounds(RECT) ставит рендер
+                    // строго до последнего пикселя монитора.
+                    #[cfg(target_os = "windows")]
+                    {
+                        use wry::WebViewExtWindows;
+                        use windows::Win32::Foundation::RECT;
+                        if let Some(hwnd) = window_hwnd(&self.window) {
+                            if let Some((_, _, mw, mh)) = monitor_rect(hwnd) {
+                                let top_phys = if self.is_video_fullscreen {
+                                    0
+                                } else {
+                                    (top as f64 * self.window.scale_factor()).round() as i32
+                                };
+                                let _ = unsafe {
+                                    p.view.controller().SetBounds(RECT {
+                                        left: 0,
+                                        top: top_phys,
+                                        right: mw,
+                                        bottom: mh,
+                                    })
+                                };
+                            }
+                        }
+                    }
+                } else {
+                    let _ = p.view.set_bounds(bounds(&self.window, top, shrink));
+                }
             }
         }
     }
