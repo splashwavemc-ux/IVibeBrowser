@@ -210,6 +210,33 @@ const initial = {
   script: "",
   css: "",
   vault: "",
+  // Кастомизация: звуки, фон-эффекты, интерфейс, виджеты, курсор.
+  // Всё хранится в профиле (SQLite), файлы — в медиа-папке профиля.
+  typingSfxOn: false,
+  typingSfx: "",
+  typingVol: 70,
+  clickSfx: "",
+  newTabSfx: "",
+  closeTabSfx: "",
+  bgBlur: 0,
+  bgDim: 0,
+  fxOn: false,
+  fxPreset: "snow",
+  fxDensity: 50,
+  accent: "#b9a0ff",
+  radius: 11,
+  glassA: 100,
+  fontPreset: "system",
+  fontUrl: "",
+  clockOn: true,
+  clock24: true,
+  clockSec: false,
+  clockDate: true,
+  clockX: -1,
+  clockY: -1,
+  ramOn: false,
+  cursorUrl: "",
+  trailOn: false,
   userName: "",
   avatar: "",
   tabs: [fresh()],
@@ -314,6 +341,218 @@ async function vault(key: string, data: string, lock: boolean) {
         await crypto.subtle.decrypt(opts, k, raw.slice(28)),
       );
 }
+// Формат шрифта для @font-face по расширению URL (data URL — без format).
+const fontFmt = (u: string) =>
+  u.includes(".woff2")
+    ? " format('woff2')"
+    : u.includes(".woff")
+      ? " format('woff')"
+      : u.includes(".otf")
+        ? " format('opentype')"
+        : u.includes(".ttf")
+          ? " format('truetype')"
+          : "";
+// Атмосферные частицы стартовой страницы (лёгкий canvas 2D): цикл rAF
+// живёт только пока компонент смонтирован; уход на любой сайт
+// размонтирует стартовую — анимация и таймеры полностью остановлены.
+function FxCanvas({ preset, density }: { preset: string; density: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const cv = ref.current;
+    if (!cv || preset === "off") return;
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    let raf = 0,
+      W = 0,
+      H = 0,
+      t = 0;
+    const resize = () => {
+      const r = cv.parentElement?.getBoundingClientRect();
+      W = cv.width = Math.max(1, Math.round(r?.width || 0));
+      H = cv.height = Math.max(1, Math.round(r?.height || 0));
+    };
+    resize();
+    const base: Record<string, number> = {
+        snow: 150,
+        rain: 170,
+        sparks: 90,
+        dust: 130,
+        matrix: 60,
+      },
+      N = Math.round((base[preset] || 0) * (0.2 + (density / 100) * 1.8)),
+      spd = 0.4 + (density / 100) * 1.7,
+      rnd = (lo: number, hi: number) => lo + Math.random() * (hi - lo),
+      ps = Array.from({ length: N }, () => ({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        s: rnd(0.8, 2.8),
+        v: rnd(0.5, 1.6),
+        d: rnd(0, Math.PI * 2),
+      })),
+      glyphs = "01<>[]{}#$%&*+=;:AXZ";
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      if (document.hidden || !W || !H) return;
+      t++;
+      ctx.clearRect(0, 0, W, H);
+      if (preset === "snow") {
+        ctx.fillStyle = "rgba(255,255,255,0.85)";
+        for (const p of ps) {
+          p.y += p.v * spd;
+          p.x += Math.sin(t / 45 + p.d) * 0.5;
+          if (p.y > H + 4) {
+            p.y = -4;
+            p.x = Math.random() * W;
+          }
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.s, 0, 6.3);
+          ctx.fill();
+        }
+      } else if (preset === "rain") {
+        ctx.strokeStyle = "rgba(160,200,255,0.5)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (const p of ps) {
+          p.y += p.v * 9 * spd;
+          p.x += p.v * 1.2 * spd;
+          if (p.y > H + 20) {
+            p.y = -20;
+            p.x = Math.random() * W;
+          }
+          ctx.moveTo(p.x, p.y);
+          ctx.lineTo(p.x - p.s * 1.5, p.y - p.s * 6);
+        }
+        ctx.stroke();
+      } else if (preset === "sparks") {
+        ctx.globalCompositeOperation = "lighter";
+        for (const p of ps) {
+          p.y -= p.v * spd;
+          p.x += Math.sin(t / 30 + p.d) * 0.6;
+          if (p.y < -4) {
+            p.y = H + 4;
+            p.x = Math.random() * W;
+          }
+          const al = 0.35 + 0.65 * Math.abs(Math.sin(t / 9 + p.d));
+          ctx.fillStyle = `rgba(255,${180 + Math.round(al * 60)},90,${al.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.s * 0.8, 0, 6.3);
+          ctx.fill();
+        }
+        ctx.globalCompositeOperation = "source-over";
+      } else if (preset === "dust") {
+        for (const p of ps) {
+          p.y -= p.v * 0.25 * spd;
+          p.x += Math.cos(t / 60 + p.d) * 0.3;
+          if (p.y < -4) {
+            p.y = H + 4;
+            p.x = Math.random() * W;
+          }
+          const al = 0.15 + 0.6 * Math.abs(Math.sin(t / 35 + p.d));
+          ctx.fillStyle = `rgba(255,240,200,${al.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.s * 0.7, 0, 6.3);
+          ctx.fill();
+        }
+      } else if (preset === "matrix") {
+        ctx.font = "14px monospace";
+        for (const p of ps) {
+          p.y += p.v * 3.4 * spd;
+          if (p.y > H + 16) {
+            p.y = -16;
+            p.x = Math.floor(Math.random() * Math.max(1, W / 14)) * 14;
+          }
+          for (let k = 0; k < 5; k++) {
+            const yy = p.y - k * 14;
+            if (yy < -16 || yy > H) continue;
+            ctx.fillStyle =
+              k === 0
+                ? "rgba(140,255,170,0.95)"
+                : `rgba(40,200,90,${(0.5 - k * 0.1).toFixed(2)})`;
+            ctx.fillText(
+              glyphs[Math.floor(Math.random() * glyphs.length)],
+              p.x,
+              yy,
+            );
+          }
+        }
+      }
+    };
+    draw();
+    window.addEventListener("resize", resize);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", resize);
+    };
+  }, [preset, density]);
+  return <canvas ref={ref} className="fx-canvas" aria-hidden />;
+}
+// Неоновый шлейф курсора на стартовой странице: короткие затухающие
+// точки за мышью (акцентный цвет или RGB-градиент, если RGB включён).
+// Цикл останавливается при размонтировании (уход на сайт).
+function TrailCanvas({ accent, rgb }: { accent: string; rgb: boolean }) {
+  const ref = useRef<HTMLCanvasElement>(null),
+    rgbRef = useRef(rgb),
+    accRef = useRef(accent);
+  rgbRef.current = rgb;
+  accRef.current = accent;
+  useEffect(() => {
+    const cv = ref.current;
+    if (!cv) return;
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    let raf = 0,
+      W = 0,
+      H = 0,
+      t = 0;
+    type Dot = { x: number; y: number; life: number };
+    const dots: Dot[] = [];
+    const resize = () => {
+      const r = cv.parentElement?.getBoundingClientRect();
+      W = cv.width = Math.max(1, Math.round(r?.width || 0));
+      H = cv.height = Math.max(1, Math.round(r?.height || 0));
+    };
+    resize();
+    const move = (e: PointerEvent) => {
+      const r = cv.getBoundingClientRect();
+      dots.push({ x: e.clientX - r.left, y: e.clientY - r.top, life: 1 });
+      if (dots.length > 90) dots.shift();
+    };
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      if (document.hidden) return;
+      t++;
+      ctx.clearRect(0, 0, W, H);
+      for (let i = dots.length - 1; i >= 0; i--) {
+        const d = dots[i];
+        d.life -= 0.03;
+        if (d.life <= 0) {
+          dots.splice(i, 1);
+          continue;
+        }
+        if (rgbRef.current) {
+          ctx.fillStyle = `hsla(${(t / 6 + i * 4) % 360},100%,70%,${d.life.toFixed(2)})`;
+          ctx.globalAlpha = 1;
+        } else {
+          ctx.fillStyle = accRef.current;
+          ctx.globalAlpha = d.life;
+        }
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, 2 + d.life * 5, 0, 6.3);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    };
+    draw();
+    window.addEventListener("pointermove", move, { passive: true });
+    window.addEventListener("resize", resize);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("resize", resize);
+    };
+  }, []);
+  return <canvas ref={ref} className="fx-canvas trail" aria-hidden />;
+}
 export default function App() {
   const [p, set] = useState<typeof initial>(() => {
     const merged: any = {
@@ -379,12 +618,14 @@ export default function App() {
     [pwMaster, setPwMaster] = useState(""),
     [pwShow, setPwShow] = useState(false),
     [pwBusy, setPwBusy] = useState(false),
-    [pwErr, setPwErr] = useState("");
+    [pwErr, setPwErr] = useState(""),
+    [ramMb, setRamMb] = useState(0);
   // Мастер-ключ vault после разблокировки в панели «Пароли» (Vault onKey):
   // карточка сохраняет без повторного ввода. declinedPw — отказы в этой
   // сессии (origin|username), чтобы не спамить повторами.
   const vaultKeyRef = useRef(""),
     declinedPw = useRef<Set<string>>(new Set()),
+    tileIconIdx = useRef(-1),
     pRef = useRef(p);
   pRef.current = p;
   const audio = useRef<HTMLAudioElement | null>(null),
@@ -530,6 +771,7 @@ export default function App() {
       [k]: p[k].includes(s) ? p[k].filter((x) => x !== s) : [s, ...p[k]],
     });
   function tab(t = fresh()) {
+    if (native && p.newTabSfx) send("sfx", "newtab");
     update({ tabs: [...p.tabs, t], active: p.tabs.length });
     open(-1);
   }
@@ -579,6 +821,7 @@ export default function App() {
     setDragOver(null);
   }
   function close(i: number) {
+    if (native && p.closeTabSfx) send("sfx", "closetab");
     store([p.tabs[i], ...closed]);
     update({
       tabs: p.tabs.length === 1 ? [fresh()] : p.tabs.filter((_, j) => j !== i),
@@ -691,16 +934,39 @@ export default function App() {
       open(-1);
     } else open(i);
   }
-  function pick(k: "logo" | "png" | "sound" | "bgimg" | "avatar") {
+  // Typing SFX: звук на каждую печатную клавишу в адресной и поисковой
+  // строках (rodio в Rust; пустой слот или выкл — молчание).
+  function typeSfx() {
+    if (native && p.typingSfxOn && p.typingSfx) send("sfx", "typing");
+  }
+  function pick(
+    k:
+      | "logo"
+      | "png"
+      | "sound"
+      | "bgimg"
+      | "avatar"
+      | "typingSfx"
+      | "clickSfx"
+      | "newTabSfx"
+      | "closeTabSfx"
+      | "fontUrl"
+      | "cursorUrl"
+      | "tileicon",
+  ) {
     if (native) return send("pick", k);
     const el = document.createElement("input");
     el.type = "file";
     el.accept =
-      k === "sound"
+      k === "sound" || k.endsWith("Sfx")
         ? ".wav,.mp3,.ogg"
-        : k === "logo"
-          ? ".ico,.png"
-          : ".png,.jpg,.jpeg,.webp";
+        : k === "fontUrl"
+          ? ".ttf,.otf,.woff2,.woff"
+          : k === "cursorUrl"
+            ? ".png,.cur,.ico"
+            : k === "logo"
+              ? ".ico,.png"
+              : ".png,.jpg,.jpeg,.webp";
     el.onchange = () => {
       const f = el.files?.[0];
       if (!f) return;
@@ -718,6 +984,28 @@ export default function App() {
     const id = setInterval(() => time(new Date()), 1000);
     return () => clearInterval(id);
   }, []);
+  // Звук клика по кнопкам интерфейса (кастомизация): один слушатель на
+  // весь UI, пустой слот — ноль оверхеда (проверка ref на каждый клик).
+  useEffect(() => {
+    const h = (e: MouseEvent) => {
+      if (
+        native &&
+        pRef.current.clickSfx &&
+        (e.target as HTMLElement).closest("button")
+      )
+        send("sfx", "click");
+    };
+    document.addEventListener("click", h, true);
+    return () => document.removeEventListener("click", h, true);
+  }, []);
+  // RAM-виджет: опрос только пока виджет включён И мы на стартовой
+  // странице; cleanup полностью останавливает таймер на сайтах.
+  useEffect(() => {
+    if (!p.ramOn || url) return;
+    send("ram_info");
+    const id = setInterval(() => send("ram_info"), 2000);
+    return () => clearInterval(id);
+  }, [p.ramOn, url]);
   useEffect(() => {
     document.title = p.brand + " — " + host(url);
     if (native) {
@@ -921,7 +1209,28 @@ export default function App() {
           history: [d, ...p.history.filter((x) => x.id !== d.id)].slice(0, 1500),
         });
       else if (k === "avatar") setAvatarDraft(d);
-      else if (["logo", "png", "sound", "bgimg"].includes(k)) update({ [k]: d });
+      else if (k === "tileicon") {
+        const i = tileIconIdx.current;
+        if (i >= 0)
+          update({
+            sites: pRef.current.sites.map((s, j) => (j === i ? [s[0], s[1], d] : s)),
+          });
+      } else if (k === "ram_info") setRamMb(+d || 0);
+      else if (
+        [
+          "logo",
+          "png",
+          "sound",
+          "bgimg",
+          "typingSfx",
+          "clickSfx",
+          "newTabSfx",
+          "closeTabSfx",
+          "fontUrl",
+          "cursorUrl",
+        ].includes(k)
+      )
+        update({ [k]: d });
     };
     function key(e: any) {
       const k = e.key.toLowerCase();
@@ -952,7 +1261,21 @@ export default function App() {
   );
   const check = (
     label: string,
-    k: "rgb" | "bar" | "record" | "light" | "saveTabs" | "translate",
+    k:
+      | "rgb"
+      | "bar"
+      | "record"
+      | "light"
+      | "saveTabs"
+      | "translate"
+      | "typingSfxOn"
+      | "fxOn"
+      | "clockOn"
+      | "clock24"
+      | "clockSec"
+      | "clockDate"
+      | "ramOn"
+      | "trailOn",
   ) => (
     <label className="row">
       {label}
@@ -1043,7 +1366,30 @@ export default function App() {
       className={
         "app " +
         (p.light ? "light" : "") +
-        (panel >= 0 && panel !== 20 ? " internal-open" : "")
+        (panel >= 0 && panel !== 20 ? " internal-open" : "") +
+        (p.cursorUrl ? " has-cursor" : "")
+      }
+      style={
+        {
+          "--accent": p.accent,
+          "--radius": p.radius + "px",
+          "--glass-a": p.glassA / 100,
+          "--glass-blur":
+            p.glassA >= 100
+              ? "0px"
+              : Math.round(((100 - p.glassA) / 100) * 18) + "px",
+          "--uicursor": p.cursorUrl
+            ? `url("${p.cursorUrl}") 16 16, auto`
+            : undefined,
+          fontFamily:
+            p.fontPreset === "mono"
+              ? "Consolas, 'Courier New', monospace"
+              : p.fontPreset === "game"
+                ? "'Arial Black', Impact, 'Segoe UI', sans-serif"
+                : p.fontPreset === "custom" && p.fontUrl
+                  ? "'SplashCustom', 'Segoe UI', sans-serif"
+                  : undefined,
+        } as any
       }
       onMouseOver={(e) => {
         if (!p.sound) return;
@@ -1060,6 +1406,11 @@ export default function App() {
         }
       }}
     >
+      {p.fontPreset === "custom" && p.fontUrl && (
+        <style>
+          {`@font-face{font-family:'SplashCustom';src:url('${p.fontUrl}')${fontFmt(p.fontUrl)};}`}
+        </style>
+      )}
       <header style={vfs ? { display: "none" } : undefined}>
         <div
           className={"tabs" + (dragging !== null ? " drag-active" : "")}
@@ -1209,7 +1560,10 @@ export default function App() {
               value={addr}
               onFocus={(e) => e.target.select()}
               onChange={(e) => address(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && go(addr)}
+              onKeyDown={(e) => {
+                if (e.key.length === 1) typeSfx();
+                if (e.key === "Enter") go(addr);
+              }}
               placeholder="Введите адрес или поисковый запрос"
             />
             {btn(
@@ -1365,6 +1719,20 @@ export default function App() {
                 )
               ))
             )}
+            {p.bgBlur > 0 && (
+              <div
+                className="bgfx"
+                style={{ backdropFilter: `blur(${p.bgBlur}px)` }}
+              />
+            )}
+            {p.bgDim > 0 && (
+              <div
+                className="bgfx"
+                style={{ background: `rgba(0,0,0,${p.bgDim / 100})` }}
+              />
+            )}
+            {p.fxOn && <FxCanvas preset={p.fxPreset} density={p.fxDensity} />}
+            {p.trailOn && <TrailCanvas accent={p.accent} rgb={p.rgb} />}
             {p.png && (
               <img
                 draggable={false}
@@ -1408,19 +1776,62 @@ export default function App() {
               />
             )}
             <section style={{ transform: `scale(${zoom / 100})` }}>
-              <div className="clock">
-                {now.toLocaleTimeString("ru", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-              </div>
-              <div className="date">
-                {now.toLocaleDateString("ru", {
-                  weekday: "long",
-                  month: "long",
-                  day: "numeric",
-                })}
-              </div>
+              {p.clockOn && (
+                <div
+                  className={"clock-widget" + (p.clockX >= 0 ? " free" : "")}
+                  style={
+                    p.clockX >= 0
+                      ? { left: p.clockX + "%", top: p.clockY + "%" }
+                      : undefined
+                  }
+                  onPointerDown={(e) =>
+                    e.currentTarget.setPointerCapture(e.pointerId)
+                  }
+                  onPointerMove={(e) => {
+                    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                    const el = e.currentTarget,
+                      rect = el.parentElement!.getBoundingClientRect(),
+                      halfWX = (el.offsetWidth / 2 / rect.width) * 100,
+                      halfHY = (el.offsetHeight / 2 / rect.height) * 100,
+                      maxX = Math.max(halfWX, 100 - halfWX),
+                      maxY = Math.max(halfHY, 100 - halfHY);
+                    update({
+                      clockX: Math.min(
+                        Math.max(
+                          ((e.clientX - rect.left) / rect.width) * 100,
+                          halfWX,
+                        ),
+                        maxX,
+                      ),
+                      clockY: Math.min(
+                        Math.max(
+                          ((e.clientY - rect.top) / rect.height) * 100,
+                          halfHY,
+                        ),
+                        maxY,
+                      ),
+                    });
+                  }}
+                >
+                  <div className="clock">
+                    {now.toLocaleTimeString("ru", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      hour12: !p.clock24,
+                      ...(p.clockSec ? { second: "2-digit" as const } : {}),
+                    })}
+                  </div>
+                  {p.clockDate && (
+                    <div className="date">
+                      {now.toLocaleDateString("ru", {
+                        weekday: "long",
+                        month: "long",
+                        day: "numeric",
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
               <div
                 className={"search " + (p.rgb ? "rgb" : "")}
                 style={
@@ -1447,7 +1858,10 @@ export default function App() {
                 <input
                   placeholder="Поиск в интернете"
                   value={query}
-                  onKeyDown={(e) => e.key === "Enter" && go(query)}
+                  onKeyDown={(e) => {
+                    if (e.key.length === 1) typeSfx();
+                    if (e.key === "Enter") go(query);
+                  }}
                   onChange={(e) => search(e.target.value)}
                 />
                 {btn("Голосовой поиск", <I.Mic />, voice)}
@@ -1463,7 +1877,7 @@ export default function App() {
                 )}
               </div>
               <div className="sites">
-                {p.sites.map(([name, link], i) => (
+                {p.sites.map(([name, link, icon], i) => (
                   <button
                     key={i}
                     onContextMenu={(e) => {
@@ -1474,17 +1888,21 @@ export default function App() {
                     }}
                     onClick={() => go(link)}
                   >
-                    <b
-                      className={
-                        ["youtube.com", "web.telegram.org", "vk.com"].includes(
-                          link,
-                        )
-                          ? "whiteback"
-                          : ""
-                      }
-                    >
-                      {brands[link] || name[0]}
-                    </b>
+                    {icon ? (
+                      <img className="tile-img" src={icon} alt="" />
+                    ) : (
+                      <b
+                        className={
+                          ["youtube.com", "web.telegram.org", "vk.com"].includes(
+                            link,
+                          )
+                            ? "whiteback"
+                            : ""
+                        }
+                      >
+                        {brands[link] || name[0]}
+                      </b>
+                    )}
                     {name}
                   </button>
                 ))}
@@ -1496,6 +1914,18 @@ export default function App() {
                 </button>
               </div>
             </section>
+            {p.ramOn && (
+              <div className="ram-widget">
+                <span>RAM: {ramMb ? `${ramMb} МБ` : "…"}</span>
+                <button
+                  title="Очистить память"
+                  aria-label="Очистить память"
+                  onClick={() => native && send("trim_memory")}
+                >
+                  <I.Eraser />
+                </button>
+              </div>
+            )}
             <footer>
               <button onClick={() => open(13)}>
                 <I.SlidersHorizontal />
@@ -1971,6 +2401,26 @@ export default function App() {
                       растягивается на весь фон (cover), сохраняется в
                       локальной БД и имеет приоритет над видеофоном.
                     </small>
+                    <label>
+                      Размытие фона · {p.bgBlur}px
+                      <input
+                        type="range"
+                        min="0"
+                        max="25"
+                        value={p.bgBlur}
+                        onChange={(e) => update({ bgBlur: +e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Затемнение фона · {p.bgDim}%
+                      <input
+                        type="range"
+                        min="0"
+                        max="85"
+                        value={p.bgDim}
+                        onChange={(e) => update({ bgDim: +e.target.value })}
+                      />
+                    </label>
                     {field("Видеофон · YouTube, MP4 или WebM", "video")}
                     {check("RGB-подсветка", "rgb")}
                     {p.rgb && (
@@ -2015,6 +2465,42 @@ export default function App() {
                         </label>
                       </>
                     )}
+                    <strong>Атмосферные частицы</strong>
+                    {check("Частицы на стартовой странице", "fxOn")}
+                    {p.fxOn && (
+                      <>
+                        <label>
+                          Пресет
+                          <select
+                            value={p.fxPreset}
+                            onChange={(e) => update({ fxPreset: e.target.value })}
+                          >
+                            <option value="off">Отключено</option>
+                            <option value="snow">Снег</option>
+                            <option value="rain">Дождь</option>
+                            <option value="sparks">Летающие искры</option>
+                            <option value="dust">Звёздная пыль</option>
+                            <option value="matrix">Матрица</option>
+                          </select>
+                        </label>
+                        <label>
+                          Плотность и скорость · {p.fxDensity}%
+                          <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            value={p.fxDensity}
+                            onChange={(e) =>
+                              update({ fxDensity: +e.target.value })
+                            }
+                          />
+                        </label>
+                        <small>
+                          Canvas живёт только на стартовой странице: уход
+                          на любой сайт полностью останавливает анимацию.
+                        </small>
+                      </>
+                    )}
                     {(["sound", "png"] as const).map((k, i) => (
                       <div key={k} className="row">
                         <button onClick={() => pick(k)}>
@@ -2042,6 +2528,236 @@ export default function App() {
                         )}
                       </div>
                     ))}
+                    <strong>Звуки действий интерфейса</strong>
+                    <small>
+                      Файлы лежат в медиа-папке профиля и отдаются через
+                      splashwave-media (без base64 в памяти). Пустой слот —
+                      без звука, звук наведения выше не меняется.
+                    </small>
+                    {check("Звук печати (Typing SFX)", "typingSfxOn")}
+                    <div className="row">
+                      <button onClick={() => pick("typingSfx")}>
+                        <I.Upload /> Звук печати (.wav/.mp3/.ogg)
+                      </button>
+                      {p.typingSfx &&
+                        btn("Убрать звук печати", <I.Trash2 />, () =>
+                          update({ typingSfx: "" }),
+                        )}
+                    </div>
+                    {p.typingSfxOn && (
+                      <label>
+                        Громкость печати · {p.typingVol}%
+                        <input
+                          type="range"
+                          min="0"
+                          max="100"
+                          value={p.typingVol}
+                          onChange={(e) =>
+                            update({ typingVol: +e.target.value })
+                          }
+                        />
+                      </label>
+                    )}
+                    {(
+                      [
+                        ["clickSfx", "Клик по кнопке"],
+                        ["newTabSfx", "Открытие новой вкладки"],
+                        ["closeTabSfx", "Закрытие вкладки"],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <div className="row" key={k}>
+                        <button onClick={() => pick(k)}>
+                          <I.Upload /> {label}
+                        </button>
+                        {p[k] &&
+                          btn("Убрать звук", <I.Trash2 />, () =>
+                            update({ [k]: "" }),
+                          )}
+                      </div>
+                    ))}
+                    <strong>Интерфейс и вкладки</strong>
+                    <div className="row">
+                      <label className="colorpick">
+                        Акцентный цвет
+                        <input
+                          type="color"
+                          value={p.accent}
+                          onChange={(e) => update({ accent: e.target.value })}
+                        />
+                      </label>
+                      {btn("Сбросить цвет", <I.RotateCcw />, () =>
+                        update({ accent: "#b9a0ff" }),
+                      )}
+                    </div>
+                    <label>
+                      Скругление элементов · {p.radius}px
+                      <input
+                        type="range"
+                        min="0"
+                        max="24"
+                        value={p.radius}
+                        onChange={(e) => update({ radius: +e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Прозрачность панелей (стекло) · {p.glassA}%
+                      <input
+                        type="range"
+                        min="30"
+                        max="100"
+                        value={p.glassA}
+                        onChange={(e) => update({ glassA: +e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Шрифт интерфейса
+                      <select
+                        value={p.fontPreset}
+                        onChange={(e) => update({ fontPreset: e.target.value })}
+                      >
+                        <option value="system">Системный</option>
+                        <option value="mono">Моноширинный</option>
+                        <option value="game">Игровой / футуристичный</option>
+                        <option value="custom">Свой шрифт</option>
+                      </select>
+                    </label>
+                    <div className="row">
+                      <button onClick={() => pick("fontUrl")}>
+                        <I.Upload /> Свой шрифт (.ttf/.otf/.woff2)
+                      </button>
+                      {p.fontUrl &&
+                        btn("Сбросить шрифт", <I.Trash2 />, () =>
+                          update({ fontUrl: "", fontPreset: "system" }),
+                        )}
+                    </div>
+                    <strong>Виджеты стартовой страницы</strong>
+                    {check("Виджет часов и даты", "clockOn")}
+                    {p.clockOn && (
+                      <>
+                        {check("24-часовой формат", "clock24")}
+                        {check("Показывать секунды", "clockSec")}
+                        {check("Показывать дату", "clockDate")}
+                        <small>
+                          Часы можно перетащить мышью прямо на стартовой
+                          странице — позиция сохранится.
+                        </small>
+                        {p.clockX >= 0 && (
+                          <button
+                            onClick={() => update({ clockX: -1, clockY: -1 })}
+                          >
+                            <I.RotateCcw /> Вернуть часы на место
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {check("Виджет монитора RAM", "ramOn")}
+                    <strong>Плитки быстрого доступа</strong>
+                    <small>
+                      Название, адрес и своя картинка плитки; без картинки
+                      показывается первая буква (или брендовая иконка).
+                    </small>
+                    {p.sites.map(([name, link, icon], idx) => (
+                      <div className="tile-row" key={idx}>
+                        <input
+                          value={name}
+                          aria-label="Название плитки"
+                          onChange={(e) =>
+                            update({
+                              sites: p.sites.map((s, j) =>
+                                j === idx ? [e.target.value, s[1], s[2] || ""] : s,
+                              ),
+                            })
+                          }
+                        />
+                        <input
+                          value={link}
+                          aria-label="Адрес плитки"
+                          onChange={(e) =>
+                            update({
+                              sites: p.sites.map((s, j) =>
+                                j === idx ? [s[0], e.target.value, s[2] || ""] : s,
+                              ),
+                            })
+                          }
+                        />
+                        <button
+                          title="Своя картинка плитки"
+                          aria-label="Своя картинка плитки"
+                          onClick={() => {
+                            tileIconIdx.current = idx;
+                            pick("tileicon");
+                          }}
+                        >
+                          <I.Image />
+                        </button>
+                        {(icon || "") &&
+                          btn("Убрать картинку", <I.Trash2 />, () =>
+                            update({
+                              sites: p.sites.map((s, j) =>
+                                j === idx ? [s[0], s[1], ""] : s,
+                              ),
+                            }),
+                          )}
+                        {btn("Удалить плитку", <I.Trash2 />, () =>
+                          update({ sites: p.sites.filter((_, j) => j !== idx) }),
+                        )}
+                      </div>
+                    ))}
+                    <button
+                      onClick={() =>
+                        update({ sites: [...p.sites, ["Новый сайт", "example.com", ""]] })
+                      }
+                    >
+                      <I.Plus /> Добавить плитку
+                    </button>
+                    <strong>Курсор и шлейф</strong>
+                    <div className="row">
+                      <button onClick={() => pick("cursorUrl")}>
+                        <I.Upload /> Свой курсор (.png/.cur, 32×32)
+                      </button>
+                      {p.cursorUrl &&
+                        btn("Системный курсор", <I.RotateCcw />, () =>
+                          update({ cursorUrl: "" }),
+                        )}
+                    </div>
+                    {check("Неоновый шлейф за курсором", "trailOn")}
+                    <small>
+                      Шлейф и частицы работают только на стартовой
+                      странице и полностью останавливаются на сайтах.
+                    </small>
+                    <button
+                      onClick={() =>
+                        update({
+                          typingSfxOn: false,
+                          typingSfx: "",
+                          typingVol: 70,
+                          clickSfx: "",
+                          newTabSfx: "",
+                          closeTabSfx: "",
+                          bgBlur: 0,
+                          bgDim: 0,
+                          fxOn: false,
+                          fxPreset: "snow",
+                          fxDensity: 50,
+                          accent: "#b9a0ff",
+                          radius: 11,
+                          glassA: 100,
+                          fontPreset: "system",
+                          fontUrl: "",
+                          clockOn: true,
+                          clock24: true,
+                          clockSec: false,
+                          clockDate: true,
+                          clockX: -1,
+                          clockY: -1,
+                          ramOn: false,
+                          cursorUrl: "",
+                          trailOn: false,
+                        })
+                      }
+                    >
+                      <I.RotateCcw /> Сбросить кастомизацию
+                    </button>
                   </>
                 )}
                 {panel === 14 && (

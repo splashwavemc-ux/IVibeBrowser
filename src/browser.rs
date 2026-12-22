@@ -799,6 +799,16 @@ pub struct Browser {
     pub is_video_fullscreen: bool,
     timeout: Duration,
     sound: Option<Audio>,
+    /// SFX-слоты кастомизации (звуки действий UI): декодированы в
+    /// Audio при смене URL в state, пустой URL = выключено.
+    typing_sfx: Option<Audio>,
+    typing_sfx_src: String,
+    click_sfx: Option<Audio>,
+    click_sfx_src: String,
+    newtab_sfx: Option<Audio>,
+    newtab_sfx_src: String,
+    closetab_sfx: Option<Audio>,
+    closetab_sfx_src: String,
     sound_src: String,
     logo: String,
     jobs: HashMap<String, tokio::sync::watch::Sender<bool>>,
@@ -902,6 +912,80 @@ fn apply_win32_icon(_window: &Window) {}
 fn decode(src: &str) -> Result<Vec<u8>> {
     Ok(STANDARD.decode(src.split_once(',').map(|p| p.1).unwrap_or(src))?)
 }
+/// Байты медиа из state: сначала файл профиля по basename URL
+/// (splashwave-media), иначе data URL (веб-фолбэк пикера).
+fn media_bytes(profile: &str, src: &str) -> Result<Vec<u8>> {
+    let name = src.rsplit('/').next().unwrap_or("").split('?').next().unwrap_or("");
+    if !name.is_empty() && !src.starts_with("data:") {
+        if let Ok(b) = std::fs::read(ui::media_dir(profile).join(name)) {
+            return Ok(b);
+        }
+    }
+    decode(src)
+}
+/// Кастомный курсор (.png/.ico/.cur) -> PNG строго 32x32: Windows и
+/// CSS-курсоры не любят огромные картинки, а 32x32 — системный стандарт.
+/// CUR — контейнер как ICO: берём самую большую запись; PNG внутри —
+/// напрямую, DIB — через синтезированный заголовок BMP.
+fn cursor_png(bytes: &[u8]) -> Result<Vec<u8>> {
+    let img = match image::load_from_memory(bytes) {
+        Ok(i) => i,
+        Err(_) => {
+            if bytes.len() < 6 || u16::from_le_bytes([bytes[2], bytes[3]]) != 2 {
+                bail!("Не удалось прочитать файл курсора");
+            }
+            let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+            let mut best: Option<&[u8]> = None;
+            let mut best_area = 0usize;
+            for i in 0..count {
+                let o = 6 + i * 16;
+                if o + 16 > bytes.len() {
+                    break;
+                }
+                let w = if bytes[o] == 0 { 256 } else { bytes[o] as usize };
+                let h = if bytes[o + 1] == 0 { 256 } else { bytes[o + 1] as usize };
+                let size = u32::from_le_bytes([bytes[o + 8], bytes[o + 9], bytes[o + 10], bytes[o + 11]]) as usize;
+                let off = u32::from_le_bytes([bytes[o + 12], bytes[o + 13], bytes[o + 14], bytes[o + 15]]) as usize;
+                if off + size <= bytes.len() && w * h > best_area {
+                    best_area = w * h;
+                    best = Some(&bytes[off..off + size]);
+                }
+            }
+            let data = best.ok_or_else(|| anyhow::anyhow!("Пустой файл курсора"))?;
+            if data.starts_with(&[137, 80, 78, 71]) {
+                image::load_from_memory(data)?
+            } else {
+                let mut bmp = Vec::with_capacity(14 + data.len());
+                bmp.extend_from_slice(b"BM");
+                bmp.extend_from_slice(&((14 + data.len()) as u32).to_le_bytes());
+                bmp.extend_from_slice(&[0, 0, 0, 0]);
+                bmp.extend_from_slice(&14u32.to_le_bytes());
+                bmp.extend_from_slice(data);
+                image::load_from_memory(&bmp)?
+            }
+        }
+    };
+    let img = img.thumbnail(32, 32);
+    let mut buf = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)?;
+    Ok(buf)
+}
+/// Текущий рабочий набор процесса браузера, МБ (виджет RAM на стартовой).
+#[cfg(windows)]
+fn process_memory_mb() -> u64 {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    match unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) } {
+        Ok(()) => (counters.WorkingSetSize / 1024 / 1024) as u64,
+        Err(_) => 0,
+    }
+}
+#[cfg(not(windows))]
+fn process_memory_mb() -> u64 {
+    0
+}
 impl Browser {
     pub fn new(
         target: &EventLoopWindowTarget<Msg>,
@@ -1003,6 +1087,14 @@ impl Browser {
             timeout: Duration::from_secs(120),
             sound: None,
             sound_src: String::new(),
+            typing_sfx: None,
+            typing_sfx_src: String::new(),
+            click_sfx: None,
+            click_sfx_src: String::new(),
+            newtab_sfx: None,
+            newtab_sfx_src: String::new(),
+            closetab_sfx: None,
+            closetab_sfx_src: String::new(),
             logo: String::new(),
             jobs: HashMap::new(),
             tab_ids: Vec::new(),
@@ -1983,10 +2075,39 @@ impl Browser {
             self.sound = if sound.is_empty() {
                 None
             } else {
-                Some(Audio::load(decode(sound)?)?)
+                Some(Audio::load(media_bytes(&self.profile, sound)?)?)
             }
         }
+        self.sync_sfx("typing", d["typingSfx"].as_str().unwrap_or(""));
+        self.sync_sfx("click", d["clickSfx"].as_str().unwrap_or(""));
+        self.sync_sfx("newtab", d["newTabSfx"].as_str().unwrap_or(""));
+        self.sync_sfx("closetab", d["closeTabSfx"].as_str().unwrap_or(""));
+        if let Some(a) = &mut self.typing_sfx {
+            a.set_volume(d["typingVol"].as_f64().unwrap_or(70.0) as f32 / 100.0);
+        }
         Ok(())
+    }
+    /// Синхронизация SFX-слота со state: декодируем только при смене URL
+    /// (файл перечитывается с диска медиа-папки). Ошибка загрузки молча
+    /// оставляет слот пустым — звук не должен ломать синхронизацию UI.
+    fn sync_sfx(&mut self, kind: &str, src: &str) {
+        let (slot, cur): (&mut Option<Audio>, &mut String) = match kind {
+            "typing" => (&mut self.typing_sfx, &mut self.typing_sfx_src),
+            "click" => (&mut self.click_sfx, &mut self.click_sfx_src),
+            "newtab" => (&mut self.newtab_sfx, &mut self.newtab_sfx_src),
+            _ => (&mut self.closetab_sfx, &mut self.closetab_sfx_src),
+        };
+        if src == cur.as_str() {
+            return;
+        }
+        *cur = src.to_owned();
+        *slot = if src.is_empty() {
+            None
+        } else {
+            media_bytes(&self.profile, src)
+                .ok()
+                .and_then(|b| Audio::load(b).ok())
+        };
     }
     pub fn command(&mut self, cmd: &str, d: &Value, db: &Db) -> Result<()> {
         self.ui_active = Instant::now();
@@ -2175,6 +2296,27 @@ impl Browser {
                     s.play()
                 }
             }
+            // Звуки действий UI (кастомизация): typing — печать в адресной/
+            // поисковой строке (громкость — typingVol), остальные — клик
+            // по кнопке, новая/закрытая вкладка. Пустой слот — молчание.
+            "sfx" => {
+                let play = |s: &Option<Audio>| {
+                    if let Some(a) = s {
+                        a.play()
+                    }
+                };
+                match text.as_str() {
+                    "typing" => play(&self.typing_sfx),
+                    "click" => play(&self.click_sfx),
+                    "newtab" => play(&self.newtab_sfx),
+                    "closetab" => play(&self.closetab_sfx),
+                    _ => {}
+                }
+            }
+            // Виджет RAM на стартовой странице: рабочий набор процесса, МБ.
+            "ram_info" => {
+                self.receive("ram_info", json!(process_memory_mb()));
+            }
             "pick" => {
                 let (k, types): (&'static str, &[&str]) = match text {
                     "png" => ("png", &["png"]),
@@ -2182,6 +2324,13 @@ impl Browser {
                     "sound" => ("sound", &["ogg", "wav", "mp3"]),
                     "bgimg" => ("bgimg", &["png", "jpg", "jpeg", "webp"]),
                     "avatar" => ("avatar", &["png", "jpg", "jpeg", "webp"]),
+                    "typingSfx" => ("typingSfx", &["ogg", "wav", "mp3"]),
+                    "clickSfx" => ("clickSfx", &["ogg", "wav", "mp3"]),
+                    "newTabSfx" => ("newTabSfx", &["ogg", "wav", "mp3"]),
+                    "closeTabSfx" => ("closeTabSfx", &["ogg", "wav", "mp3"]),
+                    "fontUrl" => ("fontUrl", &["ttf", "otf", "woff2", "woff"]),
+                    "cursorUrl" => ("cursorUrl", &["png", "cur", "ico"]),
+                    "tileicon" => ("tileicon", &["png", "jpg", "jpeg", "webp", "ico"]),
                     _ => return Ok(()),
                 };
                 if let Some(path) = rfd::FileDialog::new().add_filter(k, types).pick_file() {
@@ -2189,8 +2338,10 @@ impl Browser {
                         bail!("Максимальный размер 4 МБ")
                     }
                     let bytes = std::fs::read(&path)?;
-                    let mime = if k == "sound" {
+                    let mime = if k == "sound" || k.ends_with("Sfx") {
                         "audio/mpeg"
+                    } else if k == "fontUrl" || k == "cursorUrl" {
+                        "application/octet-stream"
                     } else {
                         let img = image::load_from_memory(&bytes)?;
                         if img.width() > 8192 || img.height() > 8192 {
@@ -2213,7 +2364,7 @@ impl Browser {
                             image::ImageFormat::Png,
                         )?;
                         (buf, "png".to_owned())
-                    } else if k == "sound" {
+                    } else if k == "sound" || k.ends_with("Sfx") {
                         (
                             bytes,
                             path.extension()
@@ -2221,6 +2372,17 @@ impl Browser {
                                 .unwrap_or("mp3")
                                 .to_lowercase(),
                         )
+                    } else if k == "fontUrl" {
+                        (
+                            bytes,
+                            path.extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("ttf")
+                                .to_lowercase(),
+                        )
+                    } else if k == "cursorUrl" {
+                        // Сразу уменьшаем до системных 32x32 PNG.
+                        (cursor_png(&bytes)?, "png".to_owned())
                     } else {
                         let ext = match mime {
                             "image/jpeg" => "jpg",

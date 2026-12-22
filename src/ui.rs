@@ -104,7 +104,7 @@ pub fn create(
  "/dusk.jpg"=>(200,"image/jpeg",include_bytes!("../public/dusk.jpg")),
  "/logo.png"=>(200,"image/png",include_bytes!("../assets/my_logo.png")),
  _=>(404,"text/plain",b"Not found")};
- Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data: splashwave-media: http://splashwave-media.localhost; media-src data: https: http: splashwave-media: http://splashwave-media.localhost; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'").body(Cow::Borrowed(body)).unwrap()
+ Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data: splashwave-media: http://splashwave-media.localhost; font-src 'self' data: splashwave-media: http://splashwave-media.localhost; media-src data: https: http: splashwave-media: http://splashwave-media.localhost; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'").body(Cow::Borrowed(body)).unwrap()
  }).with_custom_protocol("splashwave-media".into(),move|_,request|{
  // Медиа профиля напрямую с диска (без base64 в памяти): аватар, логотип,
  // фон, PNG-стикер и звук. Имя файла — только basename без traversal.
@@ -113,7 +113,7 @@ pub fn create(
  let (status,mime,body):(u16,_,Vec<u8>)=match std::fs::read(media.join(&safe)){
   Ok(bytes)=>{
    let ext=safe.rsplit('.').next().unwrap_or("");
-   let mime=match ext{"jpg"|"jpeg"=>"image/jpeg","webp"=>"image/webp","gif"=>"image/gif","svg"=>"image/svg+xml","ico"=>"image/x-icon","mp3"=>"audio/mpeg","wav"=>"audio/wav","ogg"=>"audio/ogg",_=>"image/png"};
+   let mime=match ext{"jpg"|"jpeg"=>"image/jpeg","webp"=>"image/webp","gif"=>"image/gif","svg"=>"image/svg+xml","ico"=>"image/x-icon","mp3"=>"audio/mpeg","wav"=>"audio/wav","ogg"=>"audio/ogg","ttf"=>"font/ttf","otf"=>"font/otf","woff2"=>"font/woff2","woff"=>"font/woff","cur"=>"image/x-icon",_=>"image/png"};
    (200,mime,bytes)
   }
   Err(_)=>(404,"text/plain",Vec::new())

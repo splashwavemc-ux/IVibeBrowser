@@ -5,6 +5,7 @@ pub struct Audio {
     _stream: OutputStream,
     out: OutputStreamHandle,
     source: SamplesBuffer<f32>,
+    vol: f32,
 }
 impl Audio {
     pub fn load(bytes: Vec<u8>) -> Result<Self> {
@@ -21,9 +22,15 @@ impl Audio {
             _stream,
             out,
             source,
+            vol: 1.0,
         })
     }
+    /// Громкость 0.0..1.0 (Typing SFX — ползунок пользователя;
+    /// звук наведения остаётся на полной громкости).
+    pub fn set_volume(&mut self, v: f32) {
+        self.vol = v.clamp(0.0, 1.0);
+    }
     pub fn play(&self) {
-        let _ = self.out.play_raw(self.source.clone());
+        let _ = self.out.play_raw(self.source.clone().amplify(self.vol));
     }
 }

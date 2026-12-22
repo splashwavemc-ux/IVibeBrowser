@@ -34,7 +34,7 @@ button {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  border-radius: 9px;
+  border-radius: var(--radius, 9px);
   transition:
     background 0.15s,
     transform 0.18s;
@@ -81,6 +81,9 @@ svg {
   --text: #ecebf6;
   --line: #ffffff20;
   --accent: #b9a0ff;
+  --radius: 11px;
+  --glass-a: 1;
+  --glass-blur: 0px;
 }
 .light {
   --bar: #f2effb;
@@ -142,7 +145,7 @@ footer {
   height: 35px;
   min-width: 56px;
   padding: 0 6px 0 13px;
-  border-radius: 11px 11px 0 0;
+  border-radius: var(--radius, 11px) var(--radius, 11px) 0 0;
   font-size: 13px;
   position: relative;
   /* Никакого transform-сдвига соседей во время перетаскивания: вкладка
@@ -180,6 +183,7 @@ footer {
 }
 .tab.active {
   background: var(--bar);
+  box-shadow: inset 0 -2px var(--accent);
 }
 .tab button:first-child {
   min-width: 0;
@@ -229,7 +233,7 @@ footer {
 .address {
   height: 35px;
   background: var(--field);
-  border-radius: 22px;
+  border-radius: calc(var(--radius, 11px) * 2);
   flex: 1;
   margin: 0 9px;
   gap: 5px;
@@ -822,7 +826,7 @@ output {
   left: 0;
   height: 100%;
   width: 0;
-  background: linear-gradient(90deg, #a78bfa, #22d3ee);
+  background: linear-gradient(90deg, var(--accent), #22d3ee);
   transition: width 0.3s ease-out;
 }
 @media (max-width: 730px) {
@@ -986,4 +990,94 @@ output {
 }
 .pw-prompt .row button:disabled {
   opacity: 0.5;
+}
+
+/* ===== Кастомизация: стекло, курсор, эффекты фона, виджеты ===== */
+/* Прозрачность панелей: цвет — color-mix от темы, альфа и блюр — из RMS (.app style). */
+header {
+  background: color-mix(in srgb, var(--top) calc(var(--glass-a, 1) * 100%), transparent);
+  backdrop-filter: blur(var(--glass-blur, 0px));
+}
+.toolbar,
+.bookbar,
+.overlay.internal article,
+article.side-menu {
+  background: color-mix(in srgb, var(--bar) calc(var(--glass-a, 1) * 100%), transparent);
+  backdrop-filter: blur(var(--glass-blur, 0px));
+}
+.has-cursor,
+.has-cursor * {
+  cursor: var(--uicursor) !important;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--accent);
+  border-radius: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+html {
+  scrollbar-color: var(--accent) transparent;
+}
+input[type="range"] {
+  accent-color: var(--accent);
+}
+.bgfx {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.fx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.clock-widget {
+  text-align: center;
+  user-select: none;
+}
+.clock-widget.free {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+  cursor: grab;
+  z-index: 5;
+}
+.ram-widget {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 6;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: #00000059;
+  border: 1px solid #ffffff26;
+  border-radius: 10px;
+  padding: 6px 8px 6px 12px;
+  font-size: 12px;
+  backdrop-filter: blur(8px);
+}
+.tile-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.tile-row input {
+  flex: 1;
+  min-width: 0;
+}
+.tile-img {
+  width: 64px;
+  height: 64px;
+  border-radius: 19px;
+  object-fit: cover;
+  border: 1px solid #ffffff36;
+  box-shadow: 0 4px 14px #18102b23;
 }
