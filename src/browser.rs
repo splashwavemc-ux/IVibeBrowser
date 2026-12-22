@@ -943,26 +943,70 @@ fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
     let Some(hwnd) = window_hwnd(window) else {
         return;
     };
-    // x/y/w/h приходят строго по полному прямоугольнику монитора
-    // (rcMonitor: его дают tao mon.position()/mon.size()). Добавляем
-    // 2px запаса по каждой стороне: у безрамочного окна DWM держит
-    // невидимую границу ресайза, и без запаса по краям оставались
-    // щели в несколько пикселей до рабочего стола. Лишние пиксели
-    // уезжают за край экрана и не видны.
+    // x/y/w/h — строго полный прямоугольник монитора (rcMonitor из
+    // tao mon.position()/mon.size()). Невидимая зона ресайза DWM при
+    // этом уже снята set_win32_resizable(false) — щелей по краям нет
+    // и запас в несколько пикселей больше не нужен.
     unsafe {
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOP),
-            x - 2,
-            y - 2,
-            w + 4,
-            h + 4,
+            x,
+            y,
+            w,
+            h,
             SWP_FRAMECHANGED | SWP_SHOWWINDOW,
         );
     }
 }
 #[cfg(not(target_os = "windows"))]
 fn set_fullscreen_window_pos(_window: &Window, _x: i32, _y: i32, _w: i32, _h: i32) {}
+/// Вкл/выкл WS_THICKFRAME окна: безрамочное окно сохраняет невидимую
+/// зону ресайза DWM по краям (щели в fullscreen и окно тянулось за
+/// край экрана). В fullscreen стиль снимаем (окно не тянется и не
+/// ресайзится, щелей нет), при выходе возвращаем обратно.
+#[cfg(target_os = "windows")]
+fn set_win32_resizable(window: &Window, resizable: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    unsafe extern "system" {
+        fn GetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32) -> i32;
+        fn SetWindowLongW(
+            hwnd: *mut std::ffi::c_void,
+            index: i32,
+            new_long: i32,
+        ) -> i32;
+    }
+    const GWL_STYLE: i32 = -16;
+    const WS_THICKFRAME: i32 = 0x0004_0000;
+    let Some(hwnd) = window_hwnd(window) else {
+        return;
+    };
+    unsafe {
+        let style = GetWindowLongW(hwnd.0, GWL_STYLE);
+        let new_style = if resizable {
+            style | WS_THICKFRAME
+        } else {
+            style & !WS_THICKFRAME
+        };
+        if new_style != style {
+            SetWindowLongW(hwnd.0, GWL_STYLE, new_style);
+            // Применяем смену фрейма, не двигая окно и не трогая z-order.
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn set_win32_resizable(_window: &Window, _resizable: bool) {}
 /// Нативно уведомляем панель задач Windows: ITaskbarList2::
 /// MarkFullscreenWindow(true) — Shell сам прячет панель задач под
 /// полноэкранным окном, а по Alt+Tab/Win свободно возвращает её и
@@ -1234,6 +1278,9 @@ impl Browser {
             // если видео ещё на весь экран).
             mark_taskbar_fullscreen(&self.window, false);
             let was_html = self.is_video_fullscreen;
+            if !was_html {
+                set_win32_resizable(&self.window, true);
+            }
             if was_html {
                 self.is_video_fullscreen = false;
                 self.set_video_fullscreen(true);
@@ -1254,6 +1301,7 @@ impl Browser {
             let maximized = self.window.is_maximized();
             self.fs_saved = Some((pos, size, maximized));
             self.window.set_decorations(false);
+            set_win32_resizable(&self.window, false);
             if maximized {
                 self.window.set_maximized(false);
             }
@@ -1322,6 +1370,7 @@ impl Browser {
                 self.fs_saved = Some((pos, size, maximized));
             }
             self.window.set_decorations(false);
+            set_win32_resizable(&self.window, false);
             if self.window.is_maximized() {
                 self.window.set_maximized(false);
             }
@@ -1359,6 +1408,7 @@ impl Browser {
                 }
             }
             mark_taskbar_fullscreen(&self.window, false);
+            set_win32_resizable(&self.window, true);
         }
         self.update_layout();
     }
