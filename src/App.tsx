@@ -392,9 +392,9 @@ function FxCanvas({ preset, density }: { preset: string; density: number }) {
       glyphs = "01<>[]{}#$%&*+=;:AXZ";
     const draw = () => {
       raf = requestAnimationFrame(draw);
+      if (W && H) ctx.clearRect(0, 0, W, H);
       if (document.hidden || !W || !H) return;
       t++;
-      ctx.clearRect(0, 0, W, H);
       if (preset === "snow") {
         ctx.fillStyle = "rgba(255,255,255,0.85)";
         for (const p of ps) {
@@ -519,9 +519,9 @@ function TrailCanvas({ accent, rgb }: { accent: string; rgb: boolean }) {
     };
     const draw = () => {
       raf = requestAnimationFrame(draw);
+      if (W && H) ctx.clearRect(0, 0, W, H);
       if (document.hidden) return;
       t++;
-      ctx.clearRect(0, 0, W, H);
       for (let i = dots.length - 1; i >= 0; i--) {
         const d = dots[i];
         d.life -= 0.03;
@@ -1374,10 +1374,12 @@ export default function App() {
           "--accent": p.accent,
           "--radius": p.radius + "px",
           "--glass-a": p.glassA / 100,
-          "--glass-blur":
+          // blur(0px) всё равно создаёт композитный слой в Chromium —
+          // при непрозрачных панелях backdrop-filter полностью отключаем.
+          "--glass-filter":
             p.glassA >= 100
-              ? "0px"
-              : Math.round(((100 - p.glassA) / 100) * 18) + "px",
+              ? "none"
+              : "blur(" + Math.round(((100 - p.glassA) / 100) * 18) + "px)",
           "--uicursor": p.cursorUrl
             ? `url("${p.cursorUrl}") 16 16, auto`
             : undefined,

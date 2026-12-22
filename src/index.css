@@ -996,14 +996,14 @@ output {
 /* Прозрачность панелей: цвет — color-mix от темы, альфа и блюр — из RMS (.app style). */
 header {
   background: color-mix(in srgb, var(--top) calc(var(--glass-a, 1) * 100%), transparent);
-  backdrop-filter: blur(var(--glass-blur, 0px));
+  backdrop-filter: var(--glass-filter, none);
 }
 .toolbar,
 .bookbar,
 .overlay.internal article,
 article.side-menu {
   background: color-mix(in srgb, var(--bar) calc(var(--glass-a, 1) * 100%), transparent);
-  backdrop-filter: blur(var(--glass-blur, 0px));
+  backdrop-filter: var(--glass-filter, none);
 }
 .has-cursor,
 .has-cursor * {
@@ -1080,4 +1080,24 @@ input[type="range"] {
   object-fit: cover;
   border: 1px solid #ffffff36;
   box-shadow: 0 4px 14px #18102b23;
+}
+
+/* Изоляция композитных слоёв: без неё DirectComposition при
+   частичной перерисовке поверх анимированного фона (частицы,
+   шлейф, RGB) оставляет тусклые прямоугольные артефакты. */
+header,
+.toolbar,
+.bookbar,
+.address,
+.overlay.internal article,
+article.side-menu,
+.search,
+.sites b,
+footer button,
+.pw-prompt,
+.ram-widget {
+  transform: translateZ(0);
+  will-change: transform;
+  backface-visibility: hidden;
+  contain: paint;
 }
