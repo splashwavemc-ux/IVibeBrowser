@@ -467,6 +467,11 @@ footer button .lucide:last-child:not(:first-child) {
   position: absolute;
   transform: translate(-50%, -50%);
   z-index: 5;
+  cursor: grab;
+  touch-action: none;
+}
+.sticker-wrap:active {
+  cursor: grabbing;
 }
 .sticker {
   width: 110px;
@@ -1126,6 +1131,7 @@ footer button,
   outline-offset: 6px;
   cursor: grab;
   touch-action: none;
+  transform: none;
 }
 .layout-edit .lay-el:active {
   cursor: grabbing;
@@ -1195,4 +1201,22 @@ footer button,
   margin-right: 4px;
   font-size: 12.5px;
   opacity: 0.85;
+}
+
+/* Кнопки управления расположением в настройках:
+   текст больше не сжимается «столбиком» по одной букве. */
+.lay-actions {
+  flex-wrap: wrap;
+}
+.lay-btn {
+  flex: 1 1 100%;
+  min-width: max-content;
+  white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: normal;
+  justify-content: center;
+}
+.overlay.internal article button {
+  word-break: normal;
+  overflow-wrap: normal;
 }

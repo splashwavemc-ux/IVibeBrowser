@@ -635,7 +635,8 @@ export default function App() {
       sites: [number, number];
       sticker: [number, number];
     }>(null),
-    [snap, setSnap] = useState({ v: false, h: false });
+    [snap, setSnap] = useState({ v: false, h: false }),
+    [stPos, setStPos] = useState<null | [number, number]>(null);
   // Мастер-ключ vault после разблокировки в панели «Пароли» (Vault onKey):
   // карточка сохраняет без повторного ввода. declinedPw — отказы в этой
   // сессии (origin|username), чтобы не спамить повторами.
@@ -647,6 +648,7 @@ export default function App() {
     searchElRef = useRef<HTMLDivElement>(null),
     sitesElRef = useRef<HTMLDivElement>(null),
     stickerElRef = useRef<HTMLDivElement>(null),
+    layGrab = useRef<[number, number]>([0, 0]),
     pRef = useRef(p);
   pRef.current = p;
   const audio = useRef<HTMLAudioElement | null>(null),
@@ -1391,6 +1393,10 @@ export default function App() {
       onPointerDown: (e: any) => {
         if (!layoutOn) return;
         e.preventDefault();
+        // Смещение захвата внутри элемента: элемент не прыгает к
+        // курсору, а едет ровно за точкой, за которую его взяли.
+        const r = e.currentTarget.getBoundingClientRect();
+        layGrab.current = [e.clientX - r.left, e.clientY - r.top];
         e.currentTarget.setPointerCapture(e.pointerId);
       },
       onPointerMove: (e: any) => {
@@ -1399,24 +1405,23 @@ export default function App() {
         const hr = homeRef.current?.getBoundingClientRect();
         if (!hr || !hr.width) return;
         const r = e.currentTarget.getBoundingClientRect();
-        // Элемент центрируется (translate -50%,-50%), позиция — центр
-        // в процентах от стартовой области; кламп по полуразмеру
-        // элемента: за края не уходит, скроллбар не вызывает.
-        const halfX = (r.width / 2 / hr.width) * 100,
-          halfY = (r.height / 2 / hr.height) * 100;
-        let cx = ((e.clientX - hr.left) / hr.width) * 100,
-          cy = ((e.clientY - hr.top) / hr.height) * 100;
+        // Позиция черновика — левый верхний угол элемента в пикселях
+        // от стартовой области (без translate-центрирования: в режиме
+        // редактирования CSS его отключает, см. .layout-edit .lay-el).
+        // Кламп по размеру элемента: за края не уходит, скроллбара нет.
+        let lx = e.clientX - hr.left - layGrab.current[0],
+          ly = e.clientY - hr.top - layGrab.current[1];
         // Магнитные направляющие: центр элемента в пределах 8px от
-        // центральной оси окна — прилипает точно к центру (50%).
-        const sv = Math.abs(e.clientX - hr.left - hr.width / 2) <= 8,
-          sh = Math.abs(e.clientY - hr.top - hr.height / 2) <= 8;
-        if (sv) cx = 50;
-        if (sh) cy = 50;
-        cx = Math.min(Math.max(cx, halfX), Math.max(halfX, 100 - halfX));
-        cy = Math.min(Math.max(cy, halfY), Math.max(halfY, 100 - halfY));
+        // центральной оси окна — прилипает точно к центру.
+        const sv = Math.abs(lx + r.width / 2 - hr.width / 2) <= 8,
+          sh = Math.abs(ly + r.height / 2 - hr.height / 2) <= 8;
+        if (sv) lx = hr.width / 2 - r.width / 2;
+        if (sh) ly = hr.height / 2 - r.height / 2;
+        lx = Math.min(Math.max(lx, 0), Math.max(0, hr.width - r.width));
+        ly = Math.min(Math.max(ly, 0), Math.max(0, hr.height - r.height));
         setSnap({ v: sv, h: sh });
         setLay((old) =>
-          old ? { ...old, [key]: [cx, cy] as [number, number] } : old,
+          old ? { ...old, [key]: [lx, ly] as [number, number] } : old,
         );
       },
       onPointerUp: (e: any) => {
@@ -1438,46 +1443,98 @@ export default function App() {
         }
       },
     }),
-    layCenter = (
+    // Фактическая позиция элемента в пикселях от стартовой области:
+    // то, что видит пользователь ДО перевода в absolute (rect.left/top
+    // минус rect родителя). Никаких % на этом этапе — именно они и
+    // уводили элементы влево, пока панель ещё сворачивалась.
+    layPos = (
       el: HTMLElement | null,
       fb: [number, number],
     ): [number, number] => {
       const hr = homeRef.current?.getBoundingClientRect();
-      if (!el || !hr || !hr.width) return fb;
+      if (!hr || !hr.width) return fb;
+      if (!el) return [(fb[0] / 100) * hr.width, (fb[1] / 100) * hr.height];
       const r = el.getBoundingClientRect();
-      return [
-        ((r.left + r.width / 2 - hr.left) / hr.width) * 100,
-        ((r.top + r.height / 2 - hr.top) / hr.height) * 100,
-      ];
+      return [r.left - hr.left, r.top - hr.top];
     },
     openLayout = () => {
-      // Сначала сворачиваем панель настроек (main меняет ширину из-за
-      // padding-right), затем в следующем кадре замеряем центры
-      // элементов в уже финальной геометрии стартовой страницы.
+      // Панель настроек сворачивается с анимацией padding-right у main
+      // (0.18s в CSS): если замерить сразу, центры берутся от ещё
+      // суженной области — элементы после перевода в absolute остаются
+      // левее финального центра. Ждём конца анимации и только потом
+      // фиксируем фактические px-координаты каждого элемента.
       open(-1);
-      requestAnimationFrame(() => {
+      window.setTimeout(() => {
         setLay({
-          clock: layCenter(clockElRef.current, [50, 16]),
-          search: layCenter(searchElRef.current, [50, 38]),
-          sites: layCenter(sitesElRef.current, [50, 58]),
-          sticker: layCenter(stickerElRef.current, [p.x, p.y]),
+          clock: layPos(clockElRef.current, [50, 16]),
+          search: layPos(searchElRef.current, [50, 38]),
+          sites: layPos(sitesElRef.current, [50, 58]),
+          sticker: layPos(stickerElRef.current, [p.x, p.y]),
         });
         setSnap({ v: false, h: false });
         setLayoutOn(true);
-      });
+      }, 200);
+    },
+    layFactory = (): {
+      clock: [number, number];
+      search: [number, number];
+      sites: [number, number];
+      sticker: [number, number];
+    } => {
+      const hr = homeRef.current?.getBoundingClientRect();
+      const pos = (
+        el: HTMLElement | null,
+        fx: number,
+        fy: number,
+      ): [number, number] => {
+        if (!hr) return [0, 0];
+        const w = el?.offsetWidth || 0,
+          h = el?.offsetHeight || 0;
+        return [
+          hr.width * (fx / 100) - w / 2,
+          hr.height * (fy / 100) - h / 2,
+        ];
+      };
+      return {
+        clock: pos(clockElRef.current, 50, 16),
+        search: pos(searchElRef.current, 50, 38),
+        sites: pos(sitesElRef.current, 50, 58),
+        sticker: pos(stickerElRef.current, 10, 20),
+      };
     },
     saveLayout = () => {
-      if (lay)
+      if (lay) {
+        // Черновик в px (верхний левый угол) -> в профиль как раньше:
+        // центр элемента в процентах от стартовой области.
+        const hr = homeRef.current?.getBoundingClientRect();
+        const pct = (
+          el: HTMLElement | null,
+          v: [number, number],
+        ): [number, number] => {
+          if (!hr || !hr.width || !hr.height) return v;
+          const r = el?.getBoundingClientRect(),
+            w = r?.width || 0,
+            h = r?.height || 0;
+          return [
+            ((v[0] + w / 2) / hr.width) * 100,
+            ((v[1] + h / 2) / hr.height) * 100,
+          ];
+        };
+        const c = pct(clockElRef.current, lay.clock),
+          s = pct(searchElRef.current, lay.search),
+          t = pct(sitesElRef.current, lay.sites),
+          st = pct(stickerElRef.current, lay.sticker);
         update({
-          clockX: lay.clock[0],
-          clockY: lay.clock[1],
-          searchX: lay.search[0],
-          searchY: lay.search[1],
-          sitesX: lay.sites[0],
-          sitesY: lay.sites[1],
-          x: lay.sticker[0],
-          y: lay.sticker[1],
+          clockX: c[0],
+          clockY: c[1],
+          searchX: s[0],
+          searchY: s[1],
+          sitesX: t[0],
+          sitesY: t[1],
+          x: st[0],
+          y: st[1],
         });
+      }
       setLay(null);
       setLayoutOn(false);
       setSnap({ v: false, h: false });
@@ -1486,6 +1543,50 @@ export default function App() {
       setLay(null);
       setLayoutOn(false);
       setSnap({ v: false, h: false });
+    },
+    // PNG-стикер — исключение из блокировки: в обычном режиме его
+    // можно свободно перетаскивать в любой момент. Позиция во время
+    // драга живёт в stPos и пишется в профиль (SQLite) один раз —
+    // при отпускании кнопки мыши, с клампом по краям стартовой.
+    stickerPct = (e: any): [number, number] | null => {
+      const hr = homeRef.current?.getBoundingClientRect(),
+        el = stickerElRef.current;
+      if (!hr || !el || !hr.width) return null;
+      const r = el.getBoundingClientRect(),
+        halfX = (r.width / 2 / hr.width) * 100,
+        halfY = (r.height / 2 / hr.height) * 100;
+      return [
+        Math.min(
+          Math.max(((e.clientX - hr.left) / hr.width) * 100, halfX),
+          Math.max(halfX, 100 - halfX),
+        ),
+        Math.min(
+          Math.max(((e.clientY - hr.top) / hr.height) * 100, halfY),
+          Math.max(halfY, 100 - halfY),
+        ),
+      ];
+    },
+    stickerHandlers = {
+      onPointerDown: (e: any) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      },
+      onPointerMove: (e: any) => {
+        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        const v = stickerPct(e);
+        if (v) setStPos(v);
+      },
+      onPointerUp: (e: any) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId))
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        const v = stickerPct(e);
+        if (v) update({ x: v[0], y: v[1] });
+        setStPos(null);
+      },
+      onPointerCancel: (e: any) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId))
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        setStPos(null);
+      },
     },
     // Свободная позиция: в редакторе — всегда (черновик), иначе —
     // если в профиле сохранены координаты (>= 0). systems -1 = поток.
@@ -1500,8 +1601,9 @@ export default function App() {
         style={
           free
             ? {
-                left: (layoutOn && lay ? lay.clock[0] : p.clockX) + "%",
-                top: (layoutOn && lay ? lay.clock[1] : p.clockY) + "%",
+                left:
+                  layoutOn && lay ? lay.clock[0] + "px" : p.clockX + "%",
+                top: layoutOn && lay ? lay.clock[1] + "px" : p.clockY + "%",
               }
             : undefined
         }
@@ -1537,8 +1639,8 @@ export default function App() {
                     "--ra": p.rgbColors[0],
                     "--rb": p.rgbColors[1],
                     "--rc": p.rgbColors[2],
-                    ...(free && lay
-                      ? { left: lay.search[0] + "%", top: lay.search[1] + "%" }
+                    ...(free && layoutOn && lay
+                      ? { left: lay.search[0] + "px", top: lay.search[1] + "px" }
                       : free
                         ? { left: p.searchX + "%", top: p.searchY + "%" }
                         : {}),
@@ -1588,8 +1690,14 @@ export default function App() {
                 style={
                   free
                     ? {
-                        left: (layoutOn && lay ? lay.sites[0] : p.sitesX) + "%",
-                        top: (layoutOn && lay ? lay.sites[1] : p.sitesY) + "%",
+                        left:
+                          layoutOn && lay
+                            ? lay.sites[0] + "px"
+                            : p.sitesX + "%",
+                        top:
+                          layoutOn && lay
+                            ? lay.sites[1] + "px"
+                            : p.sitesY + "%",
                       }
                     : undefined
                 }
@@ -2015,11 +2123,18 @@ export default function App() {
                 ref={stickerElRef}
                 data-lay-label="PNG-стикер"
                 className="sticker-wrap lay-el"
-                style={{
-                  left: (layoutOn && lay ? lay.sticker[0] : p.x) + "%",
-                  top: (layoutOn && lay ? lay.sticker[1] : p.y) + "%",
-                }}
-                {...(layoutOn ? layHandlers("sticker") : {})}
+                style={
+                  layoutOn && lay
+                    ? {
+                        left: lay.sticker[0] + "px",
+                        top: lay.sticker[1] + "px",
+                      }
+                    : {
+                        left: (stPos ? stPos[0] : p.x) + "%",
+                        top: (stPos ? stPos[1] : p.y) + "%",
+                      }
+                }
+                {...(layoutOn ? layHandlers("sticker") : stickerHandlers)}
               >
                 <img
                   draggable={false}
@@ -2068,12 +2183,7 @@ export default function App() {
                   </button>
                   <button
                     onClick={() =>
-                      setLay({
-                        clock: [50, 16],
-                        search: [50, 38],
-                        sites: [50, 58],
-                        sticker: [10, 20],
-                      })
+                      setLay(layFactory())
                     }
                   >
                     <I.RotateCcw /> Вернуть в изначальное положение
@@ -2806,16 +2916,18 @@ export default function App() {
                     <strong>Расположение элементов стартовой</strong>
                     <small>
                       В обычном режиме элементы зафиксированы и случайно
-                      не двигаются. В режиме редактирования можно свободно
+                      не двигаются (кроме PNG-стикера — его можно двигать
+                      всегда). В режиме редактирования можно свободно
                       перетаскивать часы, поисковую строку, плитки и
                       PNG-стикер; центральные оси экрана работают как
                       магнитные направляющие.
                     </small>
-                    <div className="row">
-                      <button onClick={openLayout}>
+                    <div className="row lay-actions">
+                      <button className="lay-btn" onClick={openLayout}>
                         <I.Move /> Настроить положение элементов
                       </button>
                       <button
+                        className="lay-btn"
                         onClick={() =>
                           update({
                             clockX: -1,
