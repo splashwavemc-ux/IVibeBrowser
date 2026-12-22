@@ -787,10 +787,6 @@ pub struct Browser {
     /// Сохранённая геометрия окна для ручного полноэкранного режима:
     /// (позиция, размер, было ли окно максимизировано); None = обычный режим.
     fs_saved: Option<(PhysicalPosition<i32>, PhysicalSize<u32>, bool)>,
-    /// Сохранённые GWL_STYLE/GWL_EXSTYLE окна до входа в fullscreen
-    /// (Windows): на время fullscreen стиль заменяется на чистый
-    /// WS_POPUP|WS_VISIBLE без DWM-рамки, при выходе восстанавливается.
-    saved_win_style: Option<(i32, i32)>,
     /// Момент последнего переключения полноэкранного режима (дебаунс:
     /// одна F11 может прийти и из tao, и из JS-перехвата страницы).
     fs_last_toggle: Option<Instant>,
@@ -1035,7 +1031,7 @@ fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
             x - 2,
             y - 2,
             w + 4,
-            h + 4,
+            h + 12,
             SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOSENDCHANGING,
         );
     }
@@ -1088,71 +1084,6 @@ fn set_win32_resizable(window: &Window, resizable: bool) {
 }
 #[cfg(not(target_os = "windows"))]
 fn set_win32_resizable(_window: &Window, _resizable: bool) {}
-/// Чистый стиль fullscreen-окна (Windows): WS_POPUP|WS_VISIBLE и
-/// расширенные стили рамок сняты — без 7-пиксельной невидимой
-/// DWM-рамки tao-окна (WM_NCCALCSIZE резервировал её по краям, и
-/// inner_size оказывался меньше монитора). Исходные GWL_STYLE/
-/// GWL_EXSTYLE сохраняются в saved при входе и возвращаются при
-/// выходе; повторный вход (F11 поверх видео и наоборот) сохранённое
-/// не перезаписывает.
-#[cfg(target_os = "windows")]
-fn set_win32_fullscreen_style(
-    window: &Window,
-    enter: bool,
-    saved: &mut Option<(i32, i32)>,
-) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    };
-    unsafe extern "system" {
-        fn GetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32) -> i32;
-        fn SetWindowLongW(
-            hwnd: *mut std::ffi::c_void,
-            index: i32,
-            new_long: i32,
-        ) -> i32;
-    }
-    const GWL_STYLE: i32 = -16;
-    const GWL_EXSTYLE: i32 = -20;
-    const WS_POPUP: i32 = 0x8000_0000u32 as i32;
-    const WS_VISIBLE: i32 = 0x1000_0000;
-    // Все расширенные стили сбрасываем в 0 (в т.ч. WINDOWEDGE/
-    // CLIENTEDGE/DLGMODALFRAME) — рамок и теней не остаётся.
-    let Some(hwnd) = window_hwnd(window) else {
-        return;
-    };
-    unsafe {
-        let style = GetWindowLongW(hwnd.0, GWL_STYLE);
-        let ex = GetWindowLongW(hwnd.0, GWL_EXSTYLE);
-        if enter {
-            if saved.is_none() {
-                *saved = Some((style, ex));
-            }
-            SetWindowLongW(hwnd.0, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-            SetWindowLongW(hwnd.0, GWL_EXSTYLE, 0);
-        } else if let Some((s, e)) = saved.take() {
-            SetWindowLongW(hwnd.0, GWL_STYLE, s);
-            SetWindowLongW(hwnd.0, GWL_EXSTYLE, e);
-        } else {
-            return;
-        }
-        let _ = SetWindowPos(
-            hwnd,
-            None,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
-        );
-    }
-}
-#[cfg(not(target_os = "windows"))]
-fn set_win32_fullscreen_style(
-    _window: &Window,
-    _enter: bool,
-    _saved: &mut Option<(i32, i32)>,
-) {}
 /// Нативно уведомляем панель задач Windows: ITaskbarList2::
 /// MarkFullscreenWindow(true) — Shell сам прячет панель задач под
 /// полноэкранным окном, а по Alt+Tab/Win свободно возвращает её и
@@ -1353,7 +1284,6 @@ impl Browser {
             current: String::new(),
             top: 92,
             fs_saved: None,
-            saved_win_style: None,
             fs_last_toggle: None,
             manual_fs: false,
             is_video_fullscreen: false,
@@ -1426,7 +1356,6 @@ impl Browser {
             mark_taskbar_fullscreen(&self.window, false);
             let was_html = self.is_video_fullscreen;
             if !was_html {
-                set_win32_fullscreen_style(&self.window, false, &mut self.saved_win_style);
                 set_win32_resizable(&self.window, true);
             }
             if was_html {
@@ -1450,7 +1379,6 @@ impl Browser {
             self.fs_saved = Some((pos, size, maximized));
             self.window.set_decorations(false);
             set_win32_resizable(&self.window, false);
-            set_win32_fullscreen_style(&self.window, true, &mut self.saved_win_style);
             if maximized {
                 self.window.set_maximized(false);
             }
@@ -1521,7 +1449,6 @@ impl Browser {
             }
             self.window.set_decorations(false);
             set_win32_resizable(&self.window, false);
-            set_win32_fullscreen_style(&self.window, true, &mut self.saved_win_style);
             if self.window.is_maximized() {
                 self.window.set_maximized(false);
             }
@@ -1560,10 +1487,35 @@ impl Browser {
                 }
             }
             mark_taskbar_fullscreen(&self.window, false);
-            set_win32_fullscreen_style(&self.window, false, &mut self.saved_win_style);
             set_win32_resizable(&self.window, true);
         }
         self.update_layout();
+    }
+    /// Переподтверждение геометрии fullscreen после потери фокуса
+    /// (Alt+Tab на другое окно) и ресайзов: при смене активного окна
+    /// DWM может ужать/сдвинуть окно — заново ставим его строго по
+    /// rcMonitor через Win32 SetWindowPos и пересобираем layout.
+    /// Родной безрамочный стиль tao (with_decorations(false)) при
+    /// этом не трогаем: подмена GWL_STYLE на WS_POPUP конфликтовала
+    /// с WM_NCACTIVATE/WM_NCPAINT tao и рисовала классический
+    /// заголовок при потере фокуса. Вне fullscreen — no-op.
+    pub fn reassert_fullscreen(&mut self) {
+        if self.manual_fs || self.is_video_fullscreen {
+            if let Some(mon) = self
+                .window
+                .current_monitor()
+                .or_else(|| self.window.primary_monitor())
+            {
+                set_fullscreen_window_pos(
+                    &self.window,
+                    mon.position().x,
+                    mon.position().y,
+                    mon.size().width as i32,
+                    mon.size().height as i32,
+                );
+            }
+            self.update_layout();
+        }
     }
     /// Время жизни окна: если текущая вкладка ещё в HTML5-fullscreen,
     /// возвращаем хром перед уничтожением событиями навигации.
@@ -1657,7 +1609,7 @@ impl Browser {
                                             top_phys
                                         },
                                         right: mw + 4,
-                                        bottom: mh + 4,
+                                        bottom: mh + 12,
                                     })
                                 };
                             }

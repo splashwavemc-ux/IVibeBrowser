@@ -59,7 +59,21 @@ fn main() -> Result<()> {
                 ..
             } => {
                 if let Some(b) = windows.get_mut(&window_id) {
-                    b.update_layout()
+                    b.update_layout();
+                    // В fullscreen геометрию подтверждает Win32 (rcMonitor):
+                    // DWM/Alt+Tab не должны сжимать окно.
+                    b.reassert_fullscreen()
+                }
+            }
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::Focused(_),
+                ..
+            } => {
+                // Потеря/возврат фокуса в fullscreen (Alt+Tab):
+                // переподтверждаем геометрию окна по rcMonitor.
+                if let Some(b) = windows.get_mut(&window_id) {
+                    b.reassert_fullscreen()
                 }
             }
             Event::WindowEvent {
