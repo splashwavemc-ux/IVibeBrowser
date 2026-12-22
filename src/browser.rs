@@ -1000,26 +1000,42 @@ fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_TOP, SWP_FRAMECHANGED, SWP_NOSENDCHANGING, SWP_SHOWWINDOW,
     };
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut std::ffi::c_void,
+            attr: u32,
+            val: *const std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
     let Some(hwnd) = window_hwnd(window) else {
         return;
     };
-    // Геометрия — строго rcMonitor. Приоритет у Win32 GetMonitorInfoW
-    // (MonitorFromWindow по окну), переданные tao mon.* — только
-    // fallback. Tao set_outer_position/set_inner_size в fullscreen
-    // НЕ используем: tao добавляет поправку на невидимую рамку
-    // SM_CXFRAME (~7px) и сдвигает окно, оставляя белую щель.
+    // Геометрия — rcMonitor (Win32 GetMonitorInfoW приоритетнее tao mon.*).
     let (x, y, w, h) = monitor_rect(hwnd).unwrap_or((x, y, w, h));
     unsafe {
+        // Системная 1px рамка DWM вокруг безрамочного WS_POPUP-окна
+        // (DWMWA_BORDER_COLOR=34, значение DWMWA_COLOR_NONE) — видна
+        // белой полосой по краям в fullscreen, отключаем полностью.
+        let no_border: u32 = 0xFFFF_FFFE;
+        let _ = DwmSetWindowAttribute(
+            hwnd.0,
+            34,
+            (&no_border as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        // Окно на 2px шире монитора по каждой стороне: субпиксельный
+        // зазор на границах не образуется, лишние пиксели за краем
+        // экрана не видны. SWP_NOSENDCHANGING — tao не перехватывает
+        // WM_WINDOWPOSCHANGING и не сдвигает окно на рамку.
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOP),
-            x,
-            y,
-            w,
-            h,
-            // SWP_NOSENDCHANGING: tao не перехватывает
-            // WM_WINDOWPOSCHANGING и не сдвигает окно на величину
-            // невидимой рамки — окно встаёт ровно в rcMonitor.
+            x - 2,
+            y - 2,
+            w + 4,
+            h + 4,
             SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOSENDCHANGING,
         );
     }
@@ -1630,12 +1646,14 @@ impl Browser {
                                 } else {
                                     (top as f64 * self.window.scale_factor()).round() as i32
                                 };
+                                // Те же +4px запаса, что и у окна:
+                                // видеопоток доходит до самого края.
                                 let _ = unsafe {
                                     p.view.controller().SetBounds(RECT {
                                         left: 0,
                                         top: top_phys,
-                                        right: mw,
-                                        bottom: mh,
+                                        right: mw + 4,
+                                        bottom: mh + 4,
                                     })
                                 };
                             }
