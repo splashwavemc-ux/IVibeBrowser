@@ -458,12 +458,15 @@ footer button .lucide:last-child:not(:first-child) {
   width: 27px;
   stroke-width: 1.7;
 }
-.sticker {
+.sticker-wrap {
   position: absolute;
-  width: 110px;
   transform: translate(-50%, -50%);
-  touch-action: none;
-  cursor: grab;
+  z-index: 5;
+}
+.sticker {
+  width: 110px;
+  display: block;
+  user-select: none;
 }
 footer {
   position: absolute;
@@ -1045,8 +1048,6 @@ input[type="range"] {
 .clock-widget.free {
   position: absolute;
   transform: translate(-50%, -50%);
-  touch-action: none;
-  cursor: grab;
   z-index: 5;
 }
 .ram-widget {
@@ -1100,4 +1101,96 @@ footer button,
   will-change: transform;
   backface-visibility: hidden;
   contain: paint;
+}
+
+/* ===== Режим редактирования расположения (Layout Editor) ===== */
+/* Свободная позиция: элемент вынесен из потока, центр — в процентах
+   от стартовой области (main), как стикер. Вне редактора не двигается. */
+.lay-free {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+}
+.search.lay-free {
+  width: min(92%, 700px);
+  margin: 0;
+}
+.sites.lay-free {
+  max-width: 92%;
+}
+.layout-edit .lay-el {
+  outline: 1.5px dashed var(--accent, #b9a0ff);
+  outline-offset: 6px;
+  cursor: grab;
+  touch-action: none;
+}
+.layout-edit .lay-el:active {
+  cursor: grabbing;
+}
+.layout-edit .lay-el::after {
+  content: attr(data-lay-label);
+  position: absolute;
+  top: -24px;
+  left: 0;
+  z-index: 6;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #000000b3;
+  color: var(--accent, #b9a0ff);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* Магнитные направляющие по центральным осям окна */
+.snap-guide {
+  position: absolute;
+  z-index: 40;
+  background: var(--accent, #b9a0ff);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  pointer-events: none;
+}
+.snap-guide.v {
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+}
+.snap-guide.h {
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 1px;
+  margin-top: -0.5px;
+}
+.snap-guide.on {
+  opacity: 1;
+  box-shadow: 0 0 10px var(--accent, #b9a0ff);
+}
+/* Плавающая панель управления редактированием */
+.layout-panel {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  max-width: 94%;
+  padding: 10px 12px;
+  border: 1px solid #ffffff2e;
+  border-radius: 14px;
+  background: #17122bcc;
+  backdrop-filter: blur(14px);
+  contain: paint;
+}
+.layout-title {
+  margin-right: 4px;
+  font-size: 12.5px;
+  opacity: 0.85;
 }

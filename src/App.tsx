@@ -234,6 +234,10 @@ const initial = {
   clockDate: true,
   clockX: -1,
   clockY: -1,
+  searchX: -1,
+  searchY: -1,
+  sitesX: -1,
+  sitesY: -1,
   ramOn: false,
   cursorUrl: "",
   trailOn: false,
@@ -619,13 +623,26 @@ export default function App() {
     [pwShow, setPwShow] = useState(false),
     [pwBusy, setPwBusy] = useState(false),
     [pwErr, setPwErr] = useState(""),
-    [ramMb, setRamMb] = useState(0);
+    [ramMb, setRamMb] = useState(0),
+    [layoutOn, setLayoutOn] = useState(false),
+    [lay, setLay] = useState<null | {
+      clock: [number, number];
+      search: [number, number];
+      sites: [number, number];
+      sticker: [number, number];
+    }>(null),
+    [snap, setSnap] = useState({ v: false, h: false });
   // Мастер-ключ vault после разблокировки в панели «Пароли» (Vault onKey):
   // карточка сохраняет без повторного ввода. declinedPw — отказы в этой
   // сессии (origin|username), чтобы не спамить повторами.
   const vaultKeyRef = useRef(""),
     declinedPw = useRef<Set<string>>(new Set()),
     tileIconIdx = useRef(-1),
+    homeRef = useRef<HTMLElement>(null),
+    clockElRef = useRef<HTMLDivElement>(null),
+    searchElRef = useRef<HTMLDivElement>(null),
+    sitesElRef = useRef<HTMLDivElement>(null),
+    stickerElRef = useRef<HTMLDivElement>(null),
     pRef = useRef(p);
   pRef.current = p;
   const audio = useRef<HTMLAudioElement | null>(null),
@@ -1361,6 +1378,257 @@ export default function App() {
         </button>
       </div>
     );
+  // ===== Режим редактирования расположения (Layout Editor) =====
+  // В обычном режиме перетаскивание полностью отключено: обработчики
+  // вешаются только при layoutOn. Позиции хранятся черновиком lay
+  // отдельно от профиля — «Отмена» не пишет в SQLite, «Сохранить» пишет
+  // весь набор через update() (профиль целиком сохраняется в БД).
+  const layHandlers = (key: "clock" | "search" | "sites" | "sticker") => ({
+      onPointerDown: (e: any) => {
+        if (!layoutOn) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+      },
+      onPointerMove: (e: any) => {
+        if (!layoutOn || !e.currentTarget.hasPointerCapture(e.pointerId))
+          return;
+        const hr = homeRef.current?.getBoundingClientRect();
+        if (!hr || !hr.width) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        // Элемент центрируется (translate -50%,-50%), позиция — центр
+        // в процентах от стартовой области; кламп по полуразмеру
+        // элемента: за края не уходит, скроллбар не вызывает.
+        const halfX = (r.width / 2 / hr.width) * 100,
+          halfY = (r.height / 2 / hr.height) * 100;
+        let cx = ((e.clientX - hr.left) / hr.width) * 100,
+          cy = ((e.clientY - hr.top) / hr.height) * 100;
+        // Магнитные направляющие: центр элемента в пределах 8px от
+        // центральной оси окна — прилипает точно к центру (50%).
+        const sv = Math.abs(e.clientX - hr.left - hr.width / 2) <= 8,
+          sh = Math.abs(e.clientY - hr.top - hr.height / 2) <= 8;
+        if (sv) cx = 50;
+        if (sh) cy = 50;
+        cx = Math.min(Math.max(cx, halfX), Math.max(halfX, 100 - halfX));
+        cy = Math.min(Math.max(cy, halfY), Math.max(halfY, 100 - halfY));
+        setSnap({ v: sv, h: sh });
+        setLay((old) =>
+          old ? { ...old, [key]: [cx, cy] as [number, number] } : old,
+        );
+      },
+      onPointerUp: (e: any) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId))
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        setSnap({ v: false, h: false });
+      },
+      onPointerCancel: (e: any) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId))
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        setSnap({ v: false, h: false });
+      },
+      // Пока идёт перетаскивание, клики по кнопкам/ссылкам внутри
+      // элемента не должны срабатывать (плитки не уводят со страницы).
+      onClickCapture: (e: any) => {
+        if (layoutOn) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+    }),
+    layCenter = (
+      el: HTMLElement | null,
+      fb: [number, number],
+    ): [number, number] => {
+      const hr = homeRef.current?.getBoundingClientRect();
+      if (!el || !hr || !hr.width) return fb;
+      const r = el.getBoundingClientRect();
+      return [
+        ((r.left + r.width / 2 - hr.left) / hr.width) * 100,
+        ((r.top + r.height / 2 - hr.top) / hr.height) * 100,
+      ];
+    },
+    openLayout = () => {
+      // Сначала сворачиваем панель настроек (main меняет ширину из-за
+      // padding-right), затем в следующем кадре замеряем центры
+      // элементов в уже финальной геометрии стартовой страницы.
+      open(-1);
+      requestAnimationFrame(() => {
+        setLay({
+          clock: layCenter(clockElRef.current, [50, 16]),
+          search: layCenter(searchElRef.current, [50, 38]),
+          sites: layCenter(sitesElRef.current, [50, 58]),
+          sticker: layCenter(stickerElRef.current, [p.x, p.y]),
+        });
+        setSnap({ v: false, h: false });
+        setLayoutOn(true);
+      });
+    },
+    saveLayout = () => {
+      if (lay)
+        update({
+          clockX: lay.clock[0],
+          clockY: lay.clock[1],
+          searchX: lay.search[0],
+          searchY: lay.search[1],
+          sitesX: lay.sites[0],
+          sitesY: lay.sites[1],
+          x: lay.sticker[0],
+          y: lay.sticker[1],
+        });
+      setLay(null);
+      setLayoutOn(false);
+      setSnap({ v: false, h: false });
+    },
+    cancelLayout = () => {
+      setLay(null);
+      setLayoutOn(false);
+      setSnap({ v: false, h: false });
+    },
+    // Свободная позиция: в редакторе — всегда (черновик), иначе —
+    // если в профиле сохранены координаты (>= 0). systems -1 = поток.
+    clockFree = layoutOn ? !!lay : p.clockX >= 0,
+    searchFree = layoutOn ? !!lay : p.searchX >= 0,
+    sitesFree = layoutOn ? !!lay : p.sitesX >= 0,
+    renderClock = (free: boolean) => (
+      <div
+        ref={clockElRef}
+        data-lay-label="Часы и дата"
+        className={"clock-widget lay-el" + (free ? " free" : "")}
+        style={
+          free
+            ? {
+                left: (layoutOn && lay ? lay.clock[0] : p.clockX) + "%",
+                top: (layoutOn && lay ? lay.clock[1] : p.clockY) + "%",
+              }
+            : undefined
+        }
+        {...(layoutOn ? layHandlers("clock") : {})}
+      >
+        <div className="clock">
+          {now.toLocaleTimeString("ru", {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: !p.clock24,
+            ...(p.clockSec ? { second: "2-digit" as const } : {}),
+          })}
+        </div>
+        {p.clockDate && (
+          <div className="date">
+            {now.toLocaleDateString("ru", {
+              weekday: "long",
+              month: "long",
+              day: "numeric",
+            })}
+          </div>
+        )}
+      </div>
+    ),
+    renderSearch = (free: boolean) => (
+              <div
+                ref={searchElRef}
+                data-lay-label="Поисковая строка"
+                className={"search lay-el " + (p.rgb ? "rgb" : "") + (free ? " lay-free" : "")}
+                style={
+                  {
+                    animationDuration: p.speed + "s",
+                    "--ra": p.rgbColors[0],
+                    "--rb": p.rgbColors[1],
+                    "--rc": p.rgbColors[2],
+                    ...(free && lay
+                      ? { left: lay.search[0] + "%", top: lay.search[1] + "%" }
+                      : free
+                        ? { left: p.searchX + "%", top: p.searchY + "%" }
+                        : {}),
+                  } as CSSProperties
+                }
+                {...(layoutOn ? layHandlers("search") : {})}
+              >
+                {btn(
+                  "Выбрать поиск",
+                  <>
+                    {p.engine === "Google" ? (
+                      <FcGoogle size={27} />
+                    ) : (
+                      p.engine[0]
+                    )}
+                    <I.ChevronDown size={14} />
+                  </>,
+                  () => open(19),
+                )}
+                <input
+                  placeholder="Поиск в интернете"
+                  value={query}
+                  onKeyDown={(e) => {
+                    if (e.key.length === 1) typeSfx();
+                    if (e.key === "Enter") go(query);
+                  }}
+                  onChange={(e) => search(e.target.value)}
+                />
+                {btn("Голосовой поиск", <I.Mic />, voice)}
+                <i />
+                {btn("Найти", <I.Search />, () =>
+                  query
+                    ? go(query)
+                    : (
+                        document.querySelector(
+                          ".search input",
+                        ) as HTMLInputElement
+                      ).focus(),
+                )}
+              </div>
+    ),
+    renderSites = (free: boolean) => (
+              <div
+                ref={sitesElRef}
+                data-lay-label="Плитки быстрого доступа"
+                className={"sites lay-el" + (free ? " lay-free" : "")}
+                style={
+                  free
+                    ? {
+                        left: (layoutOn && lay ? lay.sites[0] : p.sitesX) + "%",
+                        top: (layoutOn && lay ? lay.sites[1] : p.sitesY) + "%",
+                      }
+                    : undefined
+                }
+                {...(layoutOn ? layHandlers("sites") : {})}
+              >
+                {p.sites.map(([name, link, icon], i) => (
+                  <button
+                    key={i}
+                    onContextMenu={(e) => {
+                      if (layoutOn) return;
+                      e.preventDefault();
+                      open(17);
+                      input(name);
+                      value(link);
+                    }}
+                    onClick={() => !layoutOn && go(link)}
+                  >
+                    {icon ? (
+                      <img className="tile-img" src={icon} alt="" />
+                    ) : (
+                      <b
+                        className={
+                          ["youtube.com", "web.telegram.org", "vk.com"].includes(
+                            link,
+                          )
+                            ? "whiteback"
+                            : ""
+                        }
+                      >
+                        {brands[link] || name[0]}
+                      </b>
+                    )}
+                    {name}
+                  </button>
+                ))}
+                <button onClick={() => !layoutOn && open(17)}>
+                  <b>
+                    <I.Plus size={29} />
+                  </b>
+                  Добавить
+                </button>
+              </div>
+    );
   return (
     <div
       className={
@@ -1684,7 +1952,10 @@ export default function App() {
           </div>
         </div>
       )}
-      <main>
+      <main
+        ref={homeRef}
+        className={layoutOn ? "layout-edit" : undefined}
+      >
         {!url && (
           <>
             {p.bgimg ? (
@@ -1736,186 +2007,32 @@ export default function App() {
             {p.fxOn && <FxCanvas preset={p.fxPreset} density={p.fxDensity} />}
             {p.trailOn && <TrailCanvas accent={p.accent} rgb={p.rgb} />}
             {p.png && (
-              <img
-                draggable={false}
-                className="sticker"
-                src={p.png}
-                style={{ left: p.x + "%", top: p.y + "%" }}
-                onPointerDown={(e) =>
-                  e.currentTarget.setPointerCapture(e.pointerId)
-                }
-                onPointerMove={(e) => {
-                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                    const el = e.currentTarget;
-                    const rect =
-                      el.parentElement!.getBoundingClientRect();
-                    // Стикер позиционируется центром (translate -50%, -50%),
-                    // а хранится в процентах: кламп по половине размера
-                    // элемента — стикер целиком внутри области, за края
-                    // не уходит и скроллбар не вызывает.
-                    const halfWX = (el.offsetWidth / 2 / rect.width) * 100;
-                    const halfHY = (el.offsetHeight / 2 / rect.height) * 100;
-                    const maxX = Math.max(halfWX, 100 - halfWX);
-                    const maxY = Math.max(halfHY, 100 - halfHY);
-                    update({
-                      x: Math.min(
-                        Math.max(
-                          ((e.clientX - rect.left) / rect.width) * 100,
-                          halfWX,
-                        ),
-                        maxX,
-                      ),
-                      y: Math.min(
-                        Math.max(
-                          ((e.clientY - rect.top) / rect.height) * 100,
-                          halfHY,
-                        ),
-                        maxY,
-                      ),
-                    });
-                  }
+              <div
+                ref={stickerElRef}
+                data-lay-label="PNG-стикер"
+                className="sticker-wrap lay-el"
+                style={{
+                  left: (layoutOn && lay ? lay.sticker[0] : p.x) + "%",
+                  top: (layoutOn && lay ? lay.sticker[1] : p.y) + "%",
                 }}
-              />
+                {...(layoutOn ? layHandlers("sticker") : {})}
+              >
+                <img
+                  draggable={false}
+                  className="sticker"
+                  src={p.png}
+                  alt=""
+                />
+              </div>
             )}
             <section style={{ transform: `scale(${zoom / 100})` }}>
-              {p.clockOn && (
-                <div
-                  className={"clock-widget" + (p.clockX >= 0 ? " free" : "")}
-                  style={
-                    p.clockX >= 0
-                      ? { left: p.clockX + "%", top: p.clockY + "%" }
-                      : undefined
-                  }
-                  onPointerDown={(e) =>
-                    e.currentTarget.setPointerCapture(e.pointerId)
-                  }
-                  onPointerMove={(e) => {
-                    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-                    const el = e.currentTarget,
-                      rect = el.parentElement!.getBoundingClientRect(),
-                      halfWX = (el.offsetWidth / 2 / rect.width) * 100,
-                      halfHY = (el.offsetHeight / 2 / rect.height) * 100,
-                      maxX = Math.max(halfWX, 100 - halfWX),
-                      maxY = Math.max(halfHY, 100 - halfHY);
-                    update({
-                      clockX: Math.min(
-                        Math.max(
-                          ((e.clientX - rect.left) / rect.width) * 100,
-                          halfWX,
-                        ),
-                        maxX,
-                      ),
-                      clockY: Math.min(
-                        Math.max(
-                          ((e.clientY - rect.top) / rect.height) * 100,
-                          halfHY,
-                        ),
-                        maxY,
-                      ),
-                    });
-                  }}
-                >
-                  <div className="clock">
-                    {now.toLocaleTimeString("ru", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                      hour12: !p.clock24,
-                      ...(p.clockSec ? { second: "2-digit" as const } : {}),
-                    })}
-                  </div>
-                  {p.clockDate && (
-                    <div className="date">
-                      {now.toLocaleDateString("ru", {
-                        weekday: "long",
-                        month: "long",
-                        day: "numeric",
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-              <div
-                className={"search " + (p.rgb ? "rgb" : "")}
-                style={
-                  {
-                    animationDuration: p.speed + "s",
-                    "--ra": p.rgbColors[0],
-                    "--rb": p.rgbColors[1],
-                    "--rc": p.rgbColors[2],
-                  } as CSSProperties
-                }
-              >
-                {btn(
-                  "Выбрать поиск",
-                  <>
-                    {p.engine === "Google" ? (
-                      <FcGoogle size={27} />
-                    ) : (
-                      p.engine[0]
-                    )}
-                    <I.ChevronDown size={14} />
-                  </>,
-                  () => open(19),
-                )}
-                <input
-                  placeholder="Поиск в интернете"
-                  value={query}
-                  onKeyDown={(e) => {
-                    if (e.key.length === 1) typeSfx();
-                    if (e.key === "Enter") go(query);
-                  }}
-                  onChange={(e) => search(e.target.value)}
-                />
-                {btn("Голосовой поиск", <I.Mic />, voice)}
-                <i />
-                {btn("Найти", <I.Search />, () =>
-                  query
-                    ? go(query)
-                    : (
-                        document.querySelector(
-                          ".search input",
-                        ) as HTMLInputElement
-                      ).focus(),
-                )}
-              </div>
-              <div className="sites">
-                {p.sites.map(([name, link, icon], i) => (
-                  <button
-                    key={i}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      open(17);
-                      input(name);
-                      value(link);
-                    }}
-                    onClick={() => go(link)}
-                  >
-                    {icon ? (
-                      <img className="tile-img" src={icon} alt="" />
-                    ) : (
-                      <b
-                        className={
-                          ["youtube.com", "web.telegram.org", "vk.com"].includes(
-                            link,
-                          )
-                            ? "whiteback"
-                            : ""
-                        }
-                      >
-                        {brands[link] || name[0]}
-                      </b>
-                    )}
-                    {name}
-                  </button>
-                ))}
-                <button onClick={() => open(17)}>
-                  <b>
-                    <I.Plus size={29} />
-                  </b>
-                  Добавить
-                </button>
-              </div>
+              {p.clockOn && !clockFree && renderClock(false)}
+              {!searchFree && renderSearch(false)}
+              {!sitesFree && renderSites(false)}
             </section>
+            {p.clockOn && clockFree && renderClock(true)}
+            {searchFree && renderSearch(true)}
+            {sitesFree && renderSites(true)}
             {p.ramOn && (
               <div className="ram-widget">
                 <span>RAM: {ramMb ? `${ramMb} МБ` : "…"}</span>
@@ -1934,6 +2051,35 @@ export default function App() {
                 Настроить
               </button>
             </footer>
+            {layoutOn && (
+              <>
+                <div className={"snap-guide v" + (snap.v ? " on" : "")} />
+                <div className={"snap-guide h" + (snap.h ? " on" : "")} />
+                <div className="layout-panel">
+                  <span className="layout-title">
+                    Режим настройки расположения
+                  </span>
+                  <button onClick={saveLayout}>
+                    <I.Check /> Сохранить
+                  </button>
+                  <button
+                    onClick={() =>
+                      setLay({
+                        clock: [50, 16],
+                        search: [50, 38],
+                        sites: [50, 58],
+                        sticker: [10, 20],
+                      })
+                    }
+                  >
+                    <I.RotateCcw /> Вернуть в изначальное положение
+                  </button>
+                  <button onClick={cancelLayout}>
+                    <I.X /> Отмена
+                  </button>
+                </div>
+              </>
+            )}
           </>
         )}
       </main>
@@ -2640,8 +2786,8 @@ export default function App() {
                         {check("Показывать секунды", "clockSec")}
                         {check("Показывать дату", "clockDate")}
                         <small>
-                          Часы можно перетащить мышью прямо на стартовой
-                          странице — позиция сохранится.
+                          Положение часов (и остальных элементов) — в
+                          режиме редактирования расположения ниже.
                         </small>
                         {p.clockX >= 0 && (
                           <button
@@ -2653,6 +2799,36 @@ export default function App() {
                       </>
                     )}
                     {check("Виджет монитора RAM", "ramOn")}
+                    <strong>Расположение элементов стартовой</strong>
+                    <small>
+                      В обычном режиме элементы зафиксированы и случайно
+                      не двигаются. В режиме редактирования можно свободно
+                      перетаскивать часы, поисковую строку, плитки и
+                      PNG-стикер; центральные оси экрана работают как
+                      магнитные направляющие.
+                    </small>
+                    <div className="row">
+                      <button onClick={openLayout}>
+                        <I.Move /> Настроить положение элементов
+                      </button>
+                      <button
+                        onClick={() =>
+                          update({
+                            clockX: -1,
+                            clockY: -1,
+                            searchX: -1,
+                            searchY: -1,
+                            sitesX: -1,
+                            sitesY: -1,
+                            x: 10,
+                            y: 20,
+                          })
+                        }
+                      >
+                        <I.RotateCcw /> Вернуть элементы в изначальное
+                        положение
+                      </button>
+                    </div>
                     <strong>Плитки быстрого доступа</strong>
                     <small>
                       Название, адрес и своя картинка плитки; без картинки
@@ -2752,6 +2928,12 @@ export default function App() {
                           clockDate: true,
                           clockX: -1,
                           clockY: -1,
+                          searchX: -1,
+                          searchY: -1,
+                          sitesX: -1,
+                          sitesY: -1,
+                          x: 10,
+                          y: 20,
                           ramOn: false,
                           cursorUrl: "",
                           trailOn: false,
