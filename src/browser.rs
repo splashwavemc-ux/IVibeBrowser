@@ -1439,6 +1439,12 @@ impl Browser {
     /// текущего процесса и всех дочерних msedgewebview2 (браузерный
     /// процесс движка, GPU, сеть, рендереры вкладок) — Windows сразу
     /// выгружает неиспользуемые страницы из ОЗУ. Не-Windows — заглушка.
+    /// ВАЖНО: вызывается ТОЛЬКО вручную (кнопка «Очистить память» /
+    /// RAM-виджет, команда trim_memory). Автоматические вызовы из
+    /// таймера discard(), при закрытии/смене вкладок и навигации
+    /// выбивали GPU-текстуры активного WebView2 и давали тусклые
+    /// прямоугольные артефакты перерисовки — их больше нет; страницы
+    /// при этом и так уничтожаются обычным путём (close_page).
     #[cfg(target_os = "windows")]
     fn trim_working_set_impl() {
         use std::ffi::c_void;
@@ -1539,7 +1545,6 @@ impl Browser {
         Self::trim_working_set_impl()
     }
     pub fn discard(&mut self) {
-        let before = self.pages.len();
         self.pages.retain(|k, v| {
             let keep = k == &self.current || v.last.elapsed() < self.timeout;
             if !keep {
@@ -1574,10 +1579,6 @@ impl Browser {
                 }
                 still
             });
-        }
-        if self.pages.len() < before {
-            // Что-то выгрузили — отдаём освободившиеся страницы ОС.
-            Self::trim_working_set();
         }
     }
     pub fn receive(&mut self, k: &str, d: Value) {
@@ -1804,7 +1805,6 @@ impl Browser {
                 p.last = Instant::now();
             }
         }
-        let pages_before = self.pages.len();
         self.pages.retain(|k, v| {
             let keep = s.ids.contains(k);
             if !keep {
@@ -1813,11 +1813,6 @@ impl Browser {
             }
             keep
         });
-        if self.pages.len() < pages_before {
-            // Вкладку закрыли (её webview уничтожен) — сбрасываем
-            // рабочие наборы процессов движка.
-            Self::trim_working_set();
-        }
         let url = normalize_url(&s.url, &s.engine);
         let prev_key = self.current.clone();
         self.current = s.id.clone();
@@ -1840,12 +1835,9 @@ impl Browser {
                 .get(&self.current)
                 .map(|p| &p.url != &url)
                 .unwrap_or(true);
-        if switched && navigates {
-            // Уход со стартовой страницы (в т.ч. с видеофоном) на сайт
-            // или возврат на выгруженную вкладку: сбрасываем рабочие
-            // наборы — страницы движка уходят из ОЗУ в файл подкачки.
-            Self::trim_working_set();
-        }
+        // Рабочие наборы здесь НЕ сбрасываем (EmptyWorkingSet выбивал
+        // GPU-текстуры активного окна — артефакты). Сброс — только
+        // вручную по кнопке «Очистить память» (trim_memory).
         // Режим экрана взаимоисключающий: смена вкладки или навигация по
         // URL -> WebTab; иначе ровно из panel фронта (20 -> SideMenu,
         // номер раздела -> InternalPage, -1 -> WebTab). Подпанели внутри
@@ -2512,8 +2504,6 @@ impl Browser {
                         .build_as_child(&self.window)?;
                     temp.clear_all_browsing_data()?;
                 }
-                // Кэш движка сброшен — возвращаем страницы ОС.
-                Self::trim_working_set();
             }
             "reload" | "find" | "dev" | "print" => {
                 if cmd == "reload" {

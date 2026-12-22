@@ -115,6 +115,10 @@ footer {
   height: 41px;
   gap: 5px;
   padding: 6px 0 0 15px;
+  background: rgba(24, 26, 34, 0.94);
+}
+.light .tabs {
+  background: color-mix(in srgb, var(--top) 94%, transparent);
 }
 .tabs button,
 .toolbar button {
@@ -232,7 +236,7 @@ footer {
 }
 .address {
   height: 35px;
-  background: var(--field);
+  background: rgba(24, 26, 34, 0.94);
   border-radius: calc(var(--radius, 11px) * 2);
   flex: 1;
   margin: 0 9px;
@@ -240,6 +244,9 @@ footer {
   padding: 0 4px;
   color: var(--text);
   min-width: 0;
+}
+.light .address {
+  background: rgba(255, 255, 255, 0.94);
 }
 .address:focus-within {
   box-shadow: 0 0 0 1px var(--accent);
@@ -344,8 +351,7 @@ section {
   border-radius: 35px;
   padding: 0 14px 0 16px;
   margin: 40px 0 32px;
-  background: #221c3b9e;
-  backdrop-filter: blur(28px);
+  background: rgba(24, 26, 34, 0.94);
   box-shadow:
     0 6px 25px #1c103427,
     inset 0 1px 0 #ffffff16;
@@ -424,10 +430,9 @@ footer button .lucide:last-child:not(:first-child) {
 .sites b {
   display: grid;
   place-items: center;
-  background: #211e38ad;
+  background: rgba(24, 26, 34, 0.94);
   border: 1px solid #ffffff36;
   border-radius: 19px;
-  backdrop-filter: blur(22px);
   width: 64px;
   height: 64px;
   box-shadow: 0 4px 14px #18102b23;
@@ -478,8 +483,7 @@ footer {
 }
 footer button {
   pointer-events: auto;
-  background: #1a192f85;
-  backdrop-filter: blur(17px);
+  background: rgba(24, 26, 34, 0.94);
   border: 1px solid #ffffff35;
   padding: 0 16px;
   height: 40px;
@@ -922,7 +926,6 @@ output {
   border: 1px solid #ffffff24;
   border-radius: 12px;
   box-shadow: 0 12px 32px #00000080;
-  backdrop-filter: blur(17px);
   animation: pw-in 0.18s ease;
 }
 @keyframes pw-in {
@@ -999,14 +1002,14 @@ output {
 /* Прозрачность панелей: цвет — color-mix от темы, альфа и блюр — из RMS (.app style). */
 header {
   background: color-mix(in srgb, var(--top) calc(var(--glass-a, 1) * 100%), transparent);
-  backdrop-filter: var(--glass-filter, none);
+  backdrop-filter: none;
 }
 .toolbar,
 .bookbar,
 .overlay.internal article,
 article.side-menu {
   background: color-mix(in srgb, var(--bar) calc(var(--glass-a, 1) * 100%), transparent);
-  backdrop-filter: var(--glass-filter, none);
+  backdrop-filter: none;
 }
 .has-cursor,
 .has-cursor * {
@@ -1040,6 +1043,7 @@ input[type="range"] {
   width: 100%;
   height: 100%;
   pointer-events: none;
+  transform: translate3d(0, 0, 0);
 }
 .clock-widget {
   text-align: center;
@@ -1058,12 +1062,11 @@ input[type="range"] {
   display: flex;
   gap: 8px;
   align-items: center;
-  background: #00000059;
+  background: rgba(24, 26, 34, 0.94);
   border: 1px solid #ffffff26;
   border-radius: 10px;
   padding: 6px 8px 6px 12px;
   font-size: 12px;
-  backdrop-filter: blur(8px);
 }
 .tile-row {
   display: flex;
@@ -1185,8 +1188,7 @@ footer button,
   padding: 10px 12px;
   border: 1px solid #ffffff2e;
   border-radius: 14px;
-  background: #17122bcc;
-  backdrop-filter: blur(14px);
+  background: rgba(24, 26, 34, 0.94);
   contain: paint;
 }
 .layout-title {

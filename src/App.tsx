@@ -374,6 +374,7 @@ function FxCanvas({ preset, density }: { preset: string; density: number }) {
       const r = cv.parentElement?.getBoundingClientRect();
       W = cv.width = Math.max(1, Math.round(r?.width || 0));
       H = cv.height = Math.max(1, Math.round(r?.height || 0));
+      ctx.imageSmoothingEnabled = false;
     };
     resize();
     const base: Record<string, number> = {
@@ -396,6 +397,7 @@ function FxCanvas({ preset, density }: { preset: string; density: number }) {
       glyphs = "01<>[]{}#$%&*+=;:AXZ";
     const draw = () => {
       raf = requestAnimationFrame(draw);
+      ctx.imageSmoothingEnabled = false;
       if (W && H) ctx.clearRect(0, 0, W, H);
       if (document.hidden || !W || !H) return;
       t++;
@@ -514,6 +516,7 @@ function TrailCanvas({ accent, rgb }: { accent: string; rgb: boolean }) {
       const r = cv.parentElement?.getBoundingClientRect();
       W = cv.width = Math.max(1, Math.round(r?.width || 0));
       H = cv.height = Math.max(1, Math.round(r?.height || 0));
+      ctx.imageSmoothingEnabled = false;
     };
     resize();
     const move = (e: PointerEvent) => {
@@ -523,6 +526,7 @@ function TrailCanvas({ accent, rgb }: { accent: string; rgb: boolean }) {
     };
     const draw = () => {
       raf = requestAnimationFrame(draw);
+      ctx.imageSmoothingEnabled = false;
       if (W && H) ctx.clearRect(0, 0, W, H);
       if (document.hidden) return;
       t++;
