@@ -369,7 +369,24 @@ export default function App() {
     [stripePct, setStripePct] = useState(0),
     // HTML5-fullscreen видео (разворот в плеере): Rust прячет шапку
     // браузера (вкладки + адресная строка), видео — на весь экран.
-    [vfs, setVfs] = useState(false);
+    [vfs, setVfs] = useState(false),
+    // Предложение сохранить пароль (карточка под адресной строкой).
+    [pwPrompt, setPwPrompt] = useState<{
+      origin: string;
+      username: string;
+      password: string;
+    } | null>(null),
+    [pwMaster, setPwMaster] = useState(""),
+    [pwShow, setPwShow] = useState(false),
+    [pwBusy, setPwBusy] = useState(false),
+    [pwErr, setPwErr] = useState("");
+  // Мастер-ключ vault после разблокировки в панели «Пароли» (Vault onKey):
+  // карточка сохраняет без повторного ввода. declinedPw — отказы в этой
+  // сессии (origin|username), чтобы не спамить повторами.
+  const vaultKeyRef = useRef(""),
+    declinedPw = useRef<Set<string>>(new Set()),
+    pRef = useRef(p);
+  pRef.current = p;
   const audio = useRef<HTMLAudioElement | null>(null),
     timer = useRef(0),
     bar = useRef<HTMLInputElement>(null),
@@ -402,6 +419,61 @@ export default function App() {
       value("");
       show(i);
     };
+  // Карточка «Сохранить пароль?»: сохранение идёт существующим механизмом
+  // vault — db::crypt шифрует весь список записей одним блобом (p.vault),
+  // существующая запись с тем же origin+username обновляется.
+  const declinePwPrompt = () => {
+    if (pwPrompt)
+      declinedPw.current.add(pwPrompt.origin + "|" + pwPrompt.username);
+    setPwPrompt(null);
+    setPwErr("");
+  };
+  async function savePwPrompt() {
+    if (!pwPrompt || pwBusy) return;
+    setPwBusy(true);
+    setPwErr("");
+    try {
+      let key = vaultKeyRef.current;
+      if (!key) {
+        key = pwMaster;
+        if (key.length < 10) {
+          setPwErr("Мастер-пароль: не менее 10 символов.");
+          return;
+        }
+      }
+      const cipherNow = pRef.current.vault,
+        records: any[] = cipherNow
+          ? JSON.parse(await vault(key, cipherNow, false))
+          : [],
+        { origin, username, password } = pwPrompt,
+        i = records.findIndex(
+          (r: any) => r.origin === origin && r.username === username,
+        );
+      if (i >= 0) records[i] = { ...records[i], password };
+      else
+        records.push({
+          origin,
+          username,
+          password,
+          name: "",
+          email: "",
+          street: "",
+          city: "",
+          postal: "",
+          card: "",
+          expires: "",
+        });
+      const s = await vault(key, JSON.stringify(records), true);
+      vaultKeyRef.current = key;
+      update({ vault: s });
+      setPwPrompt(null);
+      info("Пароль сохранён");
+    } catch {
+      setPwErr("Неверный мастер-пароль или ошибка шифрования.");
+    } finally {
+      setPwBusy(false);
+    }
+  }
   // «← Назад»: стек маршрутов живёт в Rust (nav_stack) — он снимает верхний
   // экран и нотой view_mode ставит нужную панель (WebTab/SideMenu/раздел).
   // Без натива (превью в браузере) — приближённая имитация того же стека.
@@ -704,6 +776,42 @@ export default function App() {
     w.eventSplashWaveMC = (k: string, d: any) => {
       if (k === "awake") status(d);
       else if (k === "video_fullscreen") setVfs(d === true);
+      else if (k === "prompt_save_password") {
+        // Rust прислал перехваченные логин/пароль со страницы. Если vault
+        // разблокирован и точно такой же пароль уже сохранён — молчим.
+        const { origin, username, password } = d || {};
+        if (origin && password) {
+          const dk = origin + "|" + (username || "");
+          if (!declinedPw.current.has(dk)) {
+            void (async () => {
+              const key = vaultKeyRef.current;
+              if (key && pRef.current.vault) {
+                try {
+                  const recs = JSON.parse(
+                    await vault(key, pRef.current.vault, false),
+                  );
+                  if (
+                    Array.isArray(recs) &&
+                    recs.some(
+                      (r: any) =>
+                        r.origin === origin &&
+                        r.username === (username || "") &&
+                        r.password === password,
+                    )
+                  )
+                    return;
+                } catch {
+                  vaultKeyRef.current = "";
+                }
+              }
+              setPwErr("");
+              setPwShow(false);
+              setPwMaster("");
+              setPwPrompt({ origin, username: username || "", password });
+            })();
+          }
+        }
+      }
       else if (k === "vault") {
         pending.get(d[0])?.(d[1]);
         pending.delete(d[0]);
@@ -1157,6 +1265,69 @@ export default function App() {
           </div>
         )}
       </header>
+      {pwPrompt && (
+        <div className="pw-prompt" style={{ top: p.bar ? 134 : 100 }}>
+          <button
+            className="pw-x"
+            aria-label="Не сохранять"
+            onClick={declinePwPrompt}
+          >
+            <I.X />
+          </button>
+          <strong>Сохранить пароль?</strong>
+          <small>{pwPrompt.origin}</small>
+          <label>
+            Логин
+            <input
+              autoComplete="off"
+              value={pwPrompt.username}
+              onChange={(e) =>
+                setPwPrompt({ ...pwPrompt, username: e.target.value })
+              }
+            />
+          </label>
+          <label>
+            Пароль
+            <span className="pw-pass">
+              <input
+                autoComplete="off"
+                type={pwShow ? "text" : "password"}
+                value={pwPrompt.password}
+                onChange={(e) =>
+                  setPwPrompt({ ...pwPrompt, password: e.target.value })
+                }
+              />
+              <button
+                onClick={() => setPwShow(!pwShow)}
+                aria-label={pwShow ? "Скрыть пароль" : "Показать пароль"}
+              >
+                {pwShow ? <I.EyeOff /> : <I.Eye />}
+              </button>
+            </span>
+          </label>
+          {!vaultKeyRef.current && (
+            <label>
+              Мастер-пароль хранилища
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder="Не менее 10 символов"
+                value={pwMaster}
+                onChange={(e) => setPwMaster(e.target.value)}
+              />
+            </label>
+          )}
+          {pwErr && <small role="alert">{pwErr}</small>}
+          <div className="row">
+            <button disabled={pwBusy} onClick={savePwPrompt}>
+              Сохранить
+            </button>
+            <button disabled={pwBusy} onClick={declinePwPrompt}>
+              Нет
+            </button>
+          </div>
+        </div>
+      )}
       <main>
         {!url && (
           <>
@@ -1589,6 +1760,9 @@ export default function App() {
                     url={url}
                     crypt={vault}
                     persist={(vault) => update({ vault })}
+                    onKey={(k) => {
+                      vaultKeyRef.current = k;
+                    }}
                     fill={(entry) => {
                       if (!url || new URL(url).origin !== entry.origin)
                         return info(

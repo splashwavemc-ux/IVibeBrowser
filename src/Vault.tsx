@@ -43,8 +43,11 @@ interface Props {
   crypt: (key: string, data: string, lock: boolean) => Promise<string>;
   persist: (s: string) => void;
   fill: (record: RecordData) => void;
+  // Необязательно: App кэширует мастер-ключ после разблокировки,
+  // чтобы карточка «Сохранить пароль?» могла шифровать без повторного ввода.
+  onKey?: (key: string) => void;
 }
-export default function Vault({ cipher, url, crypt, persist, fill }: Props) {
+export default function Vault({ cipher, url, crypt, persist, fill, onKey }: Props) {
   const [key, master] = useState(""),
     [records, set] = useState<RecordData[] | null>(null),
     [error, warn] = useState(""),
@@ -55,6 +58,7 @@ export default function Vault({ cipher, url, crypt, persist, fill }: Props) {
     wait(true);
     try {
       set(cipher ? JSON.parse(await crypt(key, cipher, false)) : []);
+      onKey?.(key);
       warn("");
     } catch {
       warn("Не удалось открыть хранилище");
@@ -166,6 +170,7 @@ export default function Vault({ cipher, url, crypt, persist, fill }: Props) {
             onClick={() => {
               set(null);
               master("");
+              onKey?.("");
             }}
           >
             <Lock />

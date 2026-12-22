@@ -899,3 +899,91 @@ output {
     margin-top: -55px;
   }
 }
+
+/* Карточка «Сохранить пароль?» (prompt_save_password): правый верхний
+   угол под адресной строкой, поверх шапки и внутренних панелей. */
+.pw-prompt {
+  position: fixed;
+  right: 12px;
+  z-index: 6000;
+  width: 302px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px 12px;
+  background: #1d1f26f2;
+  border: 1px solid #ffffff24;
+  border-radius: 12px;
+  box-shadow: 0 12px 32px #00000080;
+  backdrop-filter: blur(17px);
+  animation: pw-in 0.18s ease;
+}
+@keyframes pw-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+.pw-prompt strong {
+  font-size: 14px;
+}
+.pw-prompt > small {
+  color: #ffffffa6;
+  overflow-wrap: anywhere;
+}
+.pw-prompt label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #ffffffb3;
+}
+.pw-prompt input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  background: #ffffff14;
+  border: 1px solid #ffffff26;
+  border-radius: 8px;
+  color: white;
+  outline: none;
+}
+.pw-prompt .pw-pass {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.pw-prompt .pw-pass input {
+  flex: 1;
+}
+.pw-prompt .pw-pass button {
+  flex: none;
+  width: 34px;
+  height: 34px;
+}
+.pw-prompt .pw-x {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+}
+.pw-prompt .row {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+.pw-prompt .row button {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 17px;
+  background: #ffffff14;
+  color: white;
+}
+.pw-prompt .row button:first-child {
+  background: #7c5cf0;
+}
+.pw-prompt .row button:disabled {
+  opacity: 0.5;
+}
