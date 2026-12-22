@@ -1205,19 +1205,31 @@ export default function App() {
                 }
                 onPointerMove={(e) => {
                   if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    const el = e.currentTarget;
                     const rect =
-                      e.currentTarget.parentElement!.getBoundingClientRect();
+                      el.parentElement!.getBoundingClientRect();
+                    // Стикер позиционируется центром (translate -50%, -50%),
+                    // а хранится в процентах: кламп по половине размера
+                    // элемента — стикер целиком внутри области, за края
+                    // не уходит и скроллбар не вызывает.
+                    const halfWX = (el.offsetWidth / 2 / rect.width) * 100;
+                    const halfHY = (el.offsetHeight / 2 / rect.height) * 100;
+                    const maxX = Math.max(halfWX, 100 - halfWX);
+                    const maxY = Math.max(halfHY, 100 - halfHY);
                     update({
-                      x: Math.max(
-                        4,
-                        Math.min(96, (e.clientX / rect.width) * 100),
-                      ),
-                      y: Math.max(
-                        6,
-                        Math.min(
-                          94,
-                          ((e.clientY - rect.top) / rect.height) * 100,
+                      x: Math.min(
+                        Math.max(
+                          ((e.clientX - rect.left) / rect.width) * 100,
+                          halfWX,
                         ),
+                        maxX,
+                      ),
+                      y: Math.min(
+                        Math.max(
+                          ((e.clientY - rect.top) / rect.height) * 100,
+                          halfHY,
+                        ),
+                        maxY,
                       ),
                     });
                   }
