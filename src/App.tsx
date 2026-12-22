@@ -359,6 +359,45 @@ const fontFmt = (u: string) =>
 // Атмосферные частицы стартовой страницы (лёгкий canvas 2D): цикл rAF
 // живёт только пока компонент смонтирован; уход на любой сайт
 // размонтирует стартовую — анимация и таймеры полностью остановлены.
+// Реальная иконка сайта на плитке Speed Dial: favicon с Google
+// S2 по hostname из URL плитки. Своя картинка плитки обрабатывается
+// раньше (приоритет у неё). Если иконки нет / нет сети — onerror
+// плавно заменяет картинку на прежнюю первую букву (или бренд).
+function TileFav({ name, link }: { name: string; link: string }) {
+  const [bad, setBad] = useState(false);
+  const host = (
+    (() => {
+      try {
+        return new URL(
+          /^https?:\/\//i.test(link) ? link : "https://" + link,
+        ).hostname;
+      } catch {
+        return "";
+      }
+    })()
+  );
+  if (bad || !host)
+    return (
+      <b
+        className={
+          ["youtube.com", "web.telegram.org", "vk.com"].includes(link)
+            ? "whiteback"
+            : ""
+        }
+      >
+        {brands[link] || name[0] || "?"}
+      </b>
+    );
+  return (
+    <b className="tile-fav">
+      <img
+        src={`https://www.google.com/s2/favicons?domain=${host}&sz=64`}
+        alt=""
+        onError={() => setBad(true)}
+      />
+    </b>
+  );
+}
 function FxCanvas({ preset, density }: { preset: string; density: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -1718,17 +1757,7 @@ export default function App() {
                     {icon ? (
                       <img className="tile-img" src={icon} alt="" />
                     ) : (
-                      <b
-                        className={
-                          ["youtube.com", "web.telegram.org", "vk.com"].includes(
-                            link,
-                          )
-                            ? "whiteback"
-                            : ""
-                        }
-                      >
-                        {brands[link] || name[0]}
-                      </b>
+                      <TileFav name={name} link={link} />
                     )}
                     {name}
                   </button>

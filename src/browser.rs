@@ -909,6 +909,72 @@ fn apply_win32_icon(window: &Window) {
 #[cfg(not(target_os = "windows"))]
 fn apply_win32_icon(_window: &Window) {}
 
+/// HWND окна tao для нативных Win32-вызовов fullscreen-режима.
+#[cfg(target_os = "windows")]
+fn window_hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return None;
+    };
+    Some(windows::Win32::Foundation::HWND(
+        win32.hwnd.get() as *mut std::ffi::c_void,
+    ))
+}
+/// Полноэкранный режим по-правильному, без always_on_top (он ломал
+/// Alt+Tab): окно строго по монитору, SetWindowPos с HWND_TOP —
+/// окно становится верхним в обычной (не topmost) группе z-order.
+#[cfg(target_os = "windows")]
+fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOP, SWP_FRAMECHANGED, SWP_SHOWWINDOW,
+    };
+    let Some(hwnd) = window_hwnd(window) else {
+        return;
+    };
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            x,
+            y,
+            w,
+            h,
+            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+        );
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn set_fullscreen_window_pos(_window: &Window, _x: i32, _y: i32, _w: i32, _h: i32) {}
+/// Нативно уведомляем панель задач Windows: ITaskbarList2::
+/// MarkFullscreenWindow(true) — Shell сам прячет панель задач под
+/// полноэкранным окном, а по Alt+Tab/Win свободно возвращает её и
+/// переключает окно (в отличие от always_on_top, который окно
+/// не отпускал). false — снимаем отметку при выходе из fullscreen.
+#[cfg(target_os = "windows")]
+fn mark_taskbar_fullscreen(window: &Window, on: bool) {
+    use windows::core::CoCreateInstance;
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{ITaskbarList2, TaskbarList};
+    let Some(hwnd) = window_hwnd(window) else {
+        return;
+    };
+    unsafe {
+        // Поток event loop обычно уже в COM-апартаменте (WebView2);
+        // если нет — инициализируем. Повторный вызов безопасен:
+        // вернёт S_FALSE / RPC_E_CHANGED_MODE, ошибку игнорируем.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if let Ok(tb) = CoCreateInstance::<ITaskbarList2>(&TaskbarList, None, CLSCTX_ALL) {
+            let _ = tb.HrInit();
+            let _ = tb.MarkFullscreenWindow(hwnd, on);
+        }
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn mark_taskbar_fullscreen(_window: &Window, _on: bool) {}
+
 fn decode(src: &str) -> Result<Vec<u8>> {
     Ok(STANDARD.decode(src.split_once(',').map(|p| p.1).unwrap_or(src))?)
 }
@@ -1134,10 +1200,11 @@ impl Browser {
         self.fs_last_toggle = Some(Instant::now());
         self.manual_fs = !self.manual_fs;
         if let Some((pos, size, maximized)) = self.fs_saved.take() {
-            // Выход из ручного F11 снимает always-on-top безоговорочно:
-            // окно больше не должно перекрывать панель задач Windows.
-            // Если при этом открыто HTML5-fullscreen видео, set_video_fullscreen
-            // вернёт topmost и снова растянет окно на монитор ниже.
+            // Выход из ручного F11: снимаем fullscreen-отметку панели
+            // задач (MarkFullscreenWindow false ниже) и always-on-top.
+            // Если при этом открыто HTML5-fullscreen видео,
+            // set_video_fullscreen снова отметит окно и растянет его
+            // на монитор.
             self.window.set_always_on_top(false);
             if maximized {
                 self.window.set_maximized(true);
@@ -1149,6 +1216,7 @@ impl Browser {
             // HTML5-fullscreen видео поверх ручного F11: после выхода
             // из F11 восстанавливаем его состояние (или прячем хром,
             // если видео ещё на весь экран).
+            mark_taskbar_fullscreen(&self.window, false);
             let was_html = self.is_video_fullscreen;
             if was_html {
                 self.is_video_fullscreen = false;
@@ -1180,12 +1248,19 @@ impl Browser {
             {
                 self.window.set_outer_position(mon.position());
                 self.window.set_inner_size(mon.size());
+                set_fullscreen_window_pos(
+                    &self.window,
+                    mon.position().x,
+                    mon.position().y,
+                    mon.size().width as i32,
+                    mon.size().height as i32,
+                );
             }
-            // Окно безрамочное и ровно на весь монитор — этим оно само
-            // перекрывает панель задач, пока активно. always_on_top тут
-            // НЕ нужен и вреден: с ним Alt+Tab не отпускает окно к другим
-            // приложениям. Фокус окну — чтобы Windows сразу убрала панель
-            // задач под ним и так же сразу вернула её по Alt+Tab/Win.
+            // Панель задач прячем нативным MarkFullscreenWindow(true):
+            // Shell сам уводит её под полноэкранное окно, но Alt+Tab
+            // и Win по-прежнему свободно переключают окна. Без
+            // always_on_top — он окно не отпускал к другим программам.
+            mark_taskbar_fullscreen(&self.window, true);
             self.window.set_focus();
         }
         self.update_layout();
@@ -1237,9 +1312,18 @@ impl Browser {
             {
                 self.window.set_outer_position(mon.position());
                 self.window.set_inner_size(mon.size());
+                set_fullscreen_window_pos(
+                    &self.window,
+                    mon.position().x,
+                    mon.position().y,
+                    mon.size().width as i32,
+                    mon.size().height as i32,
+                );
             }
             // Без always_on_top (иначе Alt+Tab не переключает окна):
-            // безрамочное окно на весь монитор + фокус окну.
+            // панель задач уводит под видео сам Shell по отметке
+            // MarkFullscreenWindow(true); фокус — окну.
+            mark_taskbar_fullscreen(&self.window, true);
             self.window.set_focus();
         } else if !self.manual_fs {
             // Выходим из element-fullscreen: возвращаем обычный
@@ -1254,6 +1338,7 @@ impl Browser {
                     self.window.set_inner_size(size);
                 }
             }
+            mark_taskbar_fullscreen(&self.window, false);
         }
         self.update_layout();
     }

@@ -1220,3 +1220,26 @@ footer button,
   word-break: normal;
   overflow-wrap: normal;
 }
+
+/* Favicon на плитке: та же рамка 64x64, картинка внутри с отступом */
+.tile-fav {
+  padding: 0;
+  overflow: hidden;
+}
+.tile-fav img {
+  width: 100%;
+  height: 100%;
+  padding: 11px;
+  box-sizing: border-box;
+  object-fit: contain;
+  display: block;
+  animation: tilefav-in 0.25s ease;
+}
+@keyframes tilefav-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

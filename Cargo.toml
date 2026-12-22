@@ -36,7 +36,7 @@ image = "0.25"
 raw-window-handle = { version = "0.6", features = ["std"] }
 # WebView2 COM (та же версия, что у wry): PermissionRequested для разрешений сайтов.
 webview2-com = "0.38"
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 lto = "thin"
