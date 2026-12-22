@@ -1181,9 +1181,12 @@ impl Browser {
                 self.window.set_outer_position(mon.position());
                 self.window.set_inner_size(mon.size());
             }
-            // Полноэкранное окно ОБЯЗАНО быть поверх панели задач Windows:
-            // иначе внизу навсегда остаётся видимая полоса панели задач.
-            self.window.set_always_on_top(true);
+            // Окно безрамочное и ровно на весь монитор — этим оно само
+            // перекрывает панель задач, пока активно. always_on_top тут
+            // НЕ нужен и вреден: с ним Alt+Tab не отпускает окно к другим
+            // приложениям. Фокус окну — чтобы Windows сразу убрала панель
+            // задач под ним и так же сразу вернула её по Alt+Tab/Win.
+            self.window.set_focus();
         }
         self.update_layout();
     }
@@ -1235,7 +1238,9 @@ impl Browser {
                 self.window.set_outer_position(mon.position());
                 self.window.set_inner_size(mon.size());
             }
-            self.window.set_always_on_top(true);
+            // Без always_on_top (иначе Alt+Tab не переключает окна):
+            // безрамочное окно на весь монитор + фокус окну.
+            self.window.set_focus();
         } else if !self.manual_fs {
             // Выходим из element-fullscreen: возвращаем обычный
             // размер/позицию окна (если ручной F11 не включён).
