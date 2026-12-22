@@ -104,7 +104,7 @@ pub fn create(
  "/dusk.jpg"=>(200,"image/jpeg",include_bytes!("../public/dusk.jpg")),
  "/logo.png"=>(200,"image/png",include_bytes!("../assets/my_logo.png")),
  _=>(404,"text/plain",b"Not found")};
- Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data: splashwave-media: http://splashwave-media.localhost https://www.google.com; font-src 'self' data: splashwave-media: http://splashwave-media.localhost; media-src data: https: http: splashwave-media: http://splashwave-media.localhost; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'").body(Cow::Borrowed(body)).unwrap()
+ Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data: blob: splashwave-media: http://splashwave-media.localhost https:; font-src 'self' data: splashwave-media: http://splashwave-media.localhost; media-src data: https: http: splashwave-media: http://splashwave-media.localhost; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'").body(Cow::Borrowed(body)).unwrap()
  }).with_custom_protocol("splashwave-media".into(),move|_,request|{
  // Медиа профиля напрямую с диска (без base64 в памяти): аватар, логотип,
  // фон, PNG-стикер и звук. Имя файла — только basename без traversal.

@@ -364,7 +364,7 @@ const fontFmt = (u: string) =>
 // раньше (приоритет у неё). Если иконки нет / нет сети — onerror
 // плавно заменяет картинку на прежнюю первую букву (или бренд).
 function TileFav({ name, link }: { name: string; link: string }) {
-  const [bad, setBad] = useState(false);
+  const [stage, setStage] = useState(0);
   const host = (
     (() => {
       try {
@@ -376,7 +376,18 @@ function TileFav({ name, link }: { name: string; link: string }) {
       }
     })()
   );
-  if (bad || !host)
+  // Цепочка источников иконки: сервис DuckDuckGo -> сервис Google ->
+  // напрямую https://<домен>/favicon.ico. Ошибка загрузки (onerror,
+  // в т.ч. заблокированный CSP источник) продвигает к следующему;
+  // если не сработал ни один — прежняя первая буква / бренд.
+  const srcs = host
+    ? [
+        `https://icons.duckduckgo.com/ip3/${host}.ico`,
+        `https://www.google.com/s2/favicons?domain=${host}&sz=64`,
+        `https://${host}/favicon.ico`,
+      ]
+    : [];
+  if (!host || stage >= srcs.length)
     return (
       <b
         className={
@@ -391,9 +402,10 @@ function TileFav({ name, link }: { name: string; link: string }) {
   return (
     <b className="tile-fav">
       <img
-        src={`https://www.google.com/s2/favicons?domain=${host}&sz=64`}
+        key={stage}
+        src={srcs[stage]}
         alt=""
-        onError={() => setBad(true)}
+        onError={() => setStage(stage + 1)}
       />
     </b>
   );
