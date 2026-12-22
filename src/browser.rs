@@ -1263,6 +1263,10 @@ impl Browser {
             mark_taskbar_fullscreen(&self.window, true);
             self.window.set_focus();
         }
+        let _ = self.ui.evaluate_script(&format!(
+            "window.eventSplashWaveMC?(\"manual_fullscreen\",{})",
+            self.manual_fs
+        ));
         self.update_layout();
     }
     /// Эффективная высота тулбара: 0, пока открыто HTML5-fullscreen
@@ -2367,7 +2371,16 @@ impl Browser {
                 }
             }
             "min" => self.window.set_minimized(true),
-            "drag" => self.window.drag_window()?,
+            "drag" => {
+                // В полноэкранном режиме окно не двигаем: ручной F11
+                // (manual_fs) и HTML5-видео на весь экран
+                // (is_video_fullscreen) — жёсткая блокировка. Окно в
+                // maximized перетаскивание по-прежнему разрешено (как
+                // в Chrome), поэтому is_maximized здесь не проверяем.
+                if !self.manual_fs && !self.is_video_fullscreen {
+                    self.window.drag_window()?;
+                }
+            }
             "max" => self.window.set_maximized(!self.window.is_maximized()),
             // Ручной полноэкранный режим по геометрии монитора (см.
             // toggle_fullscreen): стандартный Borderless оставляет

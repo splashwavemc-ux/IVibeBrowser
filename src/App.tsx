@@ -656,6 +656,7 @@ export default function App() {
     // HTML5-fullscreen видео (разворот в плеере): Rust прячет шапку
     // браузера (вкладки + адресная строка), видео — на весь экран.
     [vfs, setVfs] = useState(false),
+    [mfs, setMfs] = useState(false),
     // Предложение сохранить пароль (карточка под адресной строкой).
     [pwPrompt, setPwPrompt] = useState<{
       origin: string;
@@ -1126,6 +1127,7 @@ export default function App() {
     w.eventSplashWaveMC = (k: string, d: any) => {
       if (k === "awake") status(d);
       else if (k === "video_fullscreen") setVfs(d === true);
+      else if (k === "manual_fullscreen") setMfs(d === true);
       else if (k === "prompt_save_password") {
         // Rust прислал перехваченные логин/пароль со страницы. Если vault
         // разблокирован и точно такой же пароль уже сохранён — молчим.
@@ -1842,7 +1844,8 @@ export default function App() {
               dropTab(dragFrom.current, p.tabs.length - 1);
           }}
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) send("drag");
+            // Полноэкранный режим (F11/видео): пустая шапка окно не тянет.
+            if (e.target === e.currentTarget && !vfs && !mfs) send("drag");
           }}
           onDoubleClick={(e) => {
             if (e.target === e.currentTarget) send("max");
