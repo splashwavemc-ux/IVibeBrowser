@@ -965,7 +965,7 @@ fn mark_taskbar_fullscreen(window: &Window, on: bool) {
         // если нет — инициализируем. Повторный вызов безопасен:
         // вернёт S_FALSE / RPC_E_CHANGED_MODE, ошибку игнорируем.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if let Ok(tb) = CoCreateInstance::<ITaskbarList2>(&TaskbarList, None, CLSCTX_ALL) {
+        if let Ok(tb) = CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_ALL) {
             let _ = tb.HrInit();
             let _ = tb.MarkFullscreenWindow(hwnd, on);
         }
