@@ -953,9 +953,8 @@ fn set_fullscreen_window_pos(_window: &Window, _x: i32, _y: i32, _w: i32, _h: i3
 /// не отпускал). false — снимаем отметку при выходе из fullscreen.
 #[cfg(target_os = "windows")]
 fn mark_taskbar_fullscreen(window: &Window, on: bool) {
-    use windows::core::CoCreateInstance;
     use windows::Win32::System::Com::{
-        CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+        CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::UI::Shell::{ITaskbarList2, TaskbarList};
     let Some(hwnd) = window_hwnd(window) else {
