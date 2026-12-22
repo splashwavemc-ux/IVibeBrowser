@@ -941,26 +941,83 @@ fn window_hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
 /// SWP_NOZORDER|FRAMECHANGED|SHOWWINDOW; z-order не трогаем —
 /// панель задач прячет MarkFullscreenWindow, окно поднимает фокус.
 #[cfg(target_os = "windows")]
+/// Полный прямоугольник монитора окна (rcMonitor) через Win32:
+/// MonitorFromWindow(MONITOR_DEFAULTTONEAREST) + GetMonitorInfoW.
+#[cfg(target_os = "windows")]
+fn monitor_rect(
+    hwnd: windows::Win32::Foundation::HWND,
+) -> Option<(i32, i32, i32, i32)> {
+    #[repr(C)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    struct MONITORINFO {
+        cb_size: u32,
+        rc_monitor: RECT,
+        rc_work: RECT,
+        flags: u32,
+        device: [u16; 32],
+    }
+    unsafe extern "system" {
+        fn MonitorFromWindow(hwnd: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
+        fn GetMonitorInfoW(monitor: *mut std::ffi::c_void, info: *mut MONITORINFO) -> i32;
+    }
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    unsafe {
+        let mon = MonitorFromWindow(hwnd.0, MONITOR_DEFAULTTONEAREST);
+        if mon.is_null() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cb_size: std::mem::size_of::<MONITORINFO>() as u32,
+            rc_monitor: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            rc_work: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            flags: 0,
+            device: [0; 32],
+        };
+        if GetMonitorInfoW(mon, &mut info) == 0 {
+            return None;
+        }
+        let r = info.rc_monitor;
+        Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+    }
+}
 fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, SWP_FRAMECHANGED, SWP_NOZORDER, SWP_SHOWWINDOW,
+        SetWindowPos, HWND_TOP, SWP_FRAMECHANGED, SWP_SHOWWINDOW,
     };
     let Some(hwnd) = window_hwnd(window) else {
         return;
     };
-    // x/y/w/h — строго полный прямоугольник монитора (rcMonitor из
-    // tao mon.position()/mon.size()). Невидимая зона ресайза DWM при
-    // этом уже снята set_win32_resizable(false) — щелей по краям нет
-    // и запас в несколько пикселей больше не нужен.
+    // Геометрия — строго rcMonitor. Приоритет у Win32 GetMonitorInfoW
+    // (MonitorFromWindow по окну), переданные tao mon.* — только
+    // fallback. Tao set_outer_position/set_inner_size в fullscreen
+    // НЕ используем: tao добавляет поправку на невидимую рамку
+    // SM_CXFRAME (~7px) и сдвигает окно, оставляя белую щель.
+    let (x, y, w, h) = monitor_rect(hwnd).unwrap_or((x, y, w, h));
     unsafe {
         let _ = SetWindowPos(
             hwnd,
-            None,
+            Some(HWND_TOP),
             x,
             y,
             w,
             h,
-            SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
         );
     }
 }
@@ -1040,8 +1097,8 @@ fn set_win32_fullscreen_style(
     const GWL_EXSTYLE: i32 = -20;
     const WS_POPUP: i32 = 0x8000_0000u32 as i32;
     const WS_VISIBLE: i32 = 0x1000_0000;
-    // WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME
-    const EX_CLEAR: i32 = 0x0000_0100 | 0x0000_0200 | 0x0000_0001;
+    // Все расширенные стили сбрасываем в 0 (в т.ч. WINDOWEDGE/
+    // CLIENTEDGE/DLGMODALFRAME) — рамок и теней не остаётся.
     let Some(hwnd) = window_hwnd(window) else {
         return;
     };
@@ -1053,7 +1110,7 @@ fn set_win32_fullscreen_style(
                 *saved = Some((style, ex));
             }
             SetWindowLongW(hwnd.0, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-            SetWindowLongW(hwnd.0, GWL_EXSTYLE, ex & !EX_CLEAR);
+            SetWindowLongW(hwnd.0, GWL_EXSTYLE, 0);
         } else if let Some((s, e)) = saved.take() {
             SetWindowLongW(hwnd.0, GWL_STYLE, s);
             SetWindowLongW(hwnd.0, GWL_EXSTYLE, e);
@@ -1383,8 +1440,9 @@ impl Browser {
                 .current_monitor()
                 .or_else(|| self.window.primary_monitor())
             {
-                self.window.set_outer_position(mon.position());
-                self.window.set_inner_size(mon.size());
+                // Без tao set_outer_position/set_inner_size: они
+                // добавляют поправку на рамку и сдвигают окно за
+                // SetWindowPos — дальше только Win32-геометрия.
                 set_fullscreen_window_pos(
                     &self.window,
                     mon.position().x,
@@ -1453,8 +1511,9 @@ impl Browser {
                 .current_monitor()
                 .or_else(|| self.window.primary_monitor())
             {
-                self.window.set_outer_position(mon.position());
-                self.window.set_inner_size(mon.size());
+                // Без tao set_outer_position/set_inner_size: они
+                // добавляют поправку на рамку и сдвигают окно за
+                // SetWindowPos — дальше только Win32-геометрия.
                 set_fullscreen_window_pos(
                     &self.window,
                     mon.position().x,
