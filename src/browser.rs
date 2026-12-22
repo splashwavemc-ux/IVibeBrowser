@@ -1022,17 +1022,17 @@ fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
             (&no_border as *const u32).cast(),
             std::mem::size_of::<u32>() as u32,
         );
-        // Окно на 2px шире монитора по каждой стороне: субпиксельный
-        // зазор на границах не образуется, лишние пиксели за краем
-        // экрана не видны. SWP_NOSENDCHANGING — tao не перехватывает
-        // WM_WINDOWPOSCHANGING и не сдвигает окно на рамку.
+        // Окно вынесено на 10px за края монитора во все стороны:
+        // прозрачная зона ресайза tao/DWM по краям уходит за пределы
+        // экрана, просветов не остаётся. SWP_NOSENDCHANGING — tao не
+        // перехватывает WM_WINDOWPOSCHANGING и не сдвигает окно.
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOP),
-            x - 2,
-            y - 2,
-            w + 4,
-            h + 4,
+            x - 10,
+            y - 10,
+            w + 20,
+            h + 20,
             SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOSENDCHANGING,
         );
         // Нижний край: поднимаем окно поверх пикселей панели задач
@@ -1574,10 +1574,7 @@ impl Browser {
                         };
                         Rect {
                             position: PhysicalPosition::new(0, top_phys).into(),
-                            size: PhysicalSize::new(
-                                ms.width.max(1),
-                                ms.height.saturating_sub(top_phys).max(1),
-                            )
+                            size: PhysicalSize::new(ms.width + 20, ms.height + 20)
                             .into(),
                         }
                     })
@@ -1606,16 +1603,19 @@ impl Browser {
                                 } else {
                                     (top as f64 * self.window.scale_factor()).round() as i32
                                 };
-                                // Те же +4px запаса, что и у окна
-                                // (WS_THICKFRAME снят — 7px прозрачной
-                                // зоны ресайза больше нет): видеопоток
-                                // доходит до самого края экрана.
+                                // Те же +20px запаса, что и у окна:
+                                // прозрачные края webview уходят за
+                                // пределы экрана, видео — на весь монитор.
                                 let _ = unsafe {
                                     p.view.controller().SetBounds(RECT {
                                         left: 0,
-                                        top: top_phys,
-                                        right: mw + 4,
-                                        bottom: mh + 4,
+                                        top: if self.is_video_fullscreen {
+                                            0
+                                        } else {
+                                            top_phys
+                                        },
+                                        right: mw + 20,
+                                        bottom: mh + 20,
                                     })
                                 };
                             }
