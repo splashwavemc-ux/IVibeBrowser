@@ -1,11 +1,11 @@
-# Orbit 0.1.0
+# SplashWave Browser 0.1.0
 
 Браузерная оболочка Rust 2024 + tao + wry. Рендеринг сайтов выполняет системный WebView, а не встроенный Chromium. Оболочка React отделена от WebView посещаемых сайтов. Язык интерфейса — русский.
 
 ## Структура
 
 ```text
-Orbit/
+SplashWaveMC/
 ├── Cargo.toml, Cargo.lock     зависимости и профили Cargo
 ├── build.rs                   подготовка встраиваемого HTML
 ├── desktop/index.html         собранный интерфейс для сборки без Node.js
@@ -13,7 +13,7 @@ Orbit/
 ├── src/
 │   ├── main.rs                цикл событий tao, окна, Tokio
 │   ├── browser.rs             WebView вкладок, таймер, нативные команды
-│   ├── ui.rs                  протокол orbit://, IPC оболочки
+│   ├── ui.rs                  протокол SplashWaveMC://, IPC оболочки
 │   ├── audio.rs               предзагрузка и проигрывание звука
 │   ├── db.rs                  SQLite, Argon2id и AES-256-GCM
 │   ├── download.rs            асинхронные HTTP(S)-загрузки
