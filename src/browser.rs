@@ -994,7 +994,8 @@ fn monitor_rect(
 }
 fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_TOP, SWP_FRAMECHANGED, SWP_NOSENDCHANGING, SWP_SHOWWINDOW,
+        BringWindowToTop, SetWindowPos, HWND_TOP, SWP_FRAMECHANGED, SWP_NOSENDCHANGING,
+        SWP_SHOWWINDOW,
     };
     #[link(name = "dwmapi")]
     unsafe extern "system" {
@@ -1034,6 +1035,9 @@ fn set_fullscreen_window_pos(window: &Window, x: i32, y: i32, w: i32, h: i32) {
             h + 12,
             SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOSENDCHANGING,
         );
+        // Нижний край: поднимаем окно поверх пикселей панели задач
+        // в обычном z-order (без always_on_top — Alt+Tab работает).
+        let _ = BringWindowToTop(hwnd);
     }
 }
 #[cfg(not(target_os = "windows"))]
