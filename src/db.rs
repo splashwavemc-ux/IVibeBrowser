@@ -19,31 +19,71 @@ fn now_ms() -> i64 {
 /// Одна запись журнала посещений: (id, url, метка времени в мс).
 pub type HistRow = (i64, String, i64);
 
-pub struct Db(Connection);
+enum DbWrite {
+    Save(String, String),
+}
+
+pub struct Db {
+    conn: Connection,
+    tx: Option<std::sync::mpsc::Sender<DbWrite>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
 impl Db {
     pub fn new() -> Result<Self> {
         let root = dirs::data_local_dir()
             .ok_or_else(|| anyhow!("No data directory"))?
             .join("SplashWaveMC");
         std::fs::create_dir_all(&root)?;
-        let db = Connection::open(root.join("profiles.sqlite"))?;
+        let path = root.join("profiles.sqlite");
+        let db = Connection::open(&path)?;
         db.execute_batch(
-            "PRAGMA journal_mode=WAL;\
+            "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;\
              CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY, state TEXT NOT NULL);\
              CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, url TEXT NOT NULL, ts INTEGER NOT NULL);\
              CREATE INDEX IF NOT EXISTS idx_history_profile ON history(profile, id DESC);",
         )?;
-        Ok(Self(db))
+        // Фоновая запись full-state в SQLite: save() вызывается с
+        // потока цикла событий на каждое изменение состояния фронта
+        // (Telegram Web меняет title/метаданные часто) — синхронная
+        // запись блокировала UI и давала микрозаморозки SPA.
+        let writer = Connection::open(&path)?;
+        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+        let (tx, rx) = std::sync::mpsc::channel::<DbWrite>();
+        let worker = std::thread::spawn(move || {
+            while let Ok(DbWrite::Save(id, data)) = rx.recv() {
+                let _ = writer.execute(
+                    "INSERT OR REPLACE INTO profiles VALUES(?,?)",
+                    [&id, &data],
+                );
+            }
+        });
+        Ok(Self {
+            conn: db,
+            tx: Some(tx),
+            worker: Some(worker),
+        })
     }
     pub fn load(&self, id: &str) -> String {
-        self.0
+        self.conn
             .query_row("SELECT state FROM profiles WHERE id=?", [id], |r| r.get(0))
             .unwrap_or_else(|_| "{}".into())
     }
     pub fn save(&self, id: &str, data: &str) -> Result<()> {
-        self.0
-            .execute("INSERT OR REPLACE INTO profiles VALUES(?,?)", [id, data])?;
-        Ok(())
+        // Неблокирующая постановка в очередь фонового писателя:
+        // поток событий WebView2/UI никогда не ждёт SQLite.
+        match &self.tx {
+            Some(tx) => {
+                tx.send(DbWrite::Save(id.to_owned(), data.to_owned()))
+                    .map_err(|_| anyhow!("db writer closed"))?;
+                Ok(())
+            }
+            None => {
+                self.conn
+                    .execute("INSERT OR REPLACE INTO profiles VALUES(?,?)", [id, data])?;
+                Ok(())
+            }
+        }
     }
     /// Удалить перетаскиваемый PNG-объект стартовой страницы: очистить
     /// его путь (data URL — ключ `png`) и сбросить координаты к
@@ -61,7 +101,7 @@ impl Db {
     }
     /// Последние 1500 посещений профиля, от новых к старым.
     pub fn history(&self, profile: &str) -> Vec<HistRow> {
-        let Ok(mut stmt) = self.0.prepare(
+        let Ok(mut stmt) = self.conn.prepare(
             "SELECT id, url, ts FROM history WHERE profile=? ORDER BY id DESC LIMIT 1500",
         ) else {
             return Vec::new();
@@ -76,12 +116,12 @@ impl Db {
     /// Добавляет посещение и возвращает (id, ts). Хранит не более 1500 строк на профиль.
     pub fn add_history(&self, profile: &str, url: &str) -> Result<(i64, i64)> {
         let ts = now_ms();
-        self.0.execute(
+        self.conn.execute(
             "INSERT INTO history(profile, url, ts) VALUES(?,?,?)",
             (profile, url, ts),
         )?;
-        let id = self.0.last_insert_rowid();
-        self.0.execute(
+        let id = self.conn.last_insert_rowid();
+        self.conn.execute(
             "DELETE FROM history WHERE profile=?1 AND id NOT IN \
              (SELECT id FROM history WHERE profile=?1 ORDER BY id DESC LIMIT 1500)",
             [profile],
@@ -90,19 +130,19 @@ impl Db {
     }
     /// Удаляет одну запись журнала.
     pub fn delete_history(&self, profile: &str, id: i64) -> Result<()> {
-        self.0
+        self.conn
             .execute("DELETE FROM history WHERE profile=? AND id=?", (profile, id))?;
         Ok(())
     }
     /// Очищает весь журнал профиля: DELETE FROM history.
     pub fn clear_history(&self, profile: &str) -> Result<()> {
-        self.0
+        self.conn
             .execute("DELETE FROM history WHERE profile=?", [profile])?;
         Ok(())
     }
     /// Удаляет записи с ts >= cutoff (мс) — для очистки «за последний час/сутки».
     pub fn clear_history_from(&self, profile: &str, cutoff: i64) -> Result<()> {
-        self.0.execute(
+        self.conn.execute(
             "DELETE FROM history WHERE profile=? AND ts>=?",
             (profile, cutoff),
         )?;
@@ -152,7 +192,7 @@ impl Db {
                 .unwrap_or_default();
             // В старом массиве записи шли от новых к старым — вставляем наоборот.
             for (url, ts) in legacy.iter().rev() {
-                let _ = self.0.execute(
+                let _ = self.conn.execute(
                     "INSERT INTO history(profile, url, ts) VALUES(?,?,?)",
                     (profile, url, ts),
                 );
@@ -162,6 +202,15 @@ impl Db {
             obj.remove("history");
         }
         self.history(profile)
+    }
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
     }
 }
 
