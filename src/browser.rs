@@ -1415,10 +1415,13 @@ impl Browser {
         ));
         self.update_layout();
     }
-    /// Эффективная высота тулбара: 0, пока открыто HTML5-fullscreen
-    /// видео (верхний хром скрыт, включая полосу под вкладками).
+    /// Эффективная высота тулбара: 0 в любом полноэкранном режиме —
+    /// и HTML5-видео, и ручной F11 (manual_fs): кастомный заголовок
+    /// скрыт, страница занимает окно строго от y = 0. Раньше manual_fs
+    /// здесь не учитывался, и верхняя полоса оставалась за UI-webview
+    /// с фоном главного меню. На выходе из F11 self.top снова в силе.
     fn eff_top(&self) -> u32 {
-        if self.is_video_fullscreen {
+        if self.is_video_fullscreen || self.manual_fs {
             0
         } else {
             self.top
@@ -1531,12 +1534,13 @@ impl Browser {
         self.pages.get(id).map(|p| p.is_video_fullscreen).unwrap_or(false)
     }
     pub fn update_layout(&mut self) {
-        // При видео-fullscreen главный UI-webview физически скрыт
-        // (set_visible(false)): одного CSS display:none недостаточно —
-        // нативный webview сам занимает верх окна и может остаться
-        // поверх вкладки с видео. Сюда же приходит WindowEvent::Resized
-        // из main.rs — top=0 и скрытый UI держатся при любом ресайзе.
-        let _ = self.ui.set_visible(!self.is_video_fullscreen);
+        // В полноэкранном режиме (видео или ручной F11) главный
+        // UI-webview физически скрыт (set_visible(false)): одного CSS
+        // display:none недостаточно — нативный webview сам занимает
+        // верх окна, и его фон просвечивал полосой над страницей.
+        // Сюда же приходит WindowEvent::Resized из main.rs — top=0 и
+        // скрытый UI держатся при любом ресайзе.
+        let _ = self.ui.set_visible(!self.is_video_fullscreen && !self.manual_fs);
         let _ = self.ui.set_bounds(bounds(&self.window, 0, 0.));
         // Split Layout: tab_webview не скрывается и не перекрывает панели UI —
         // он сужается справа на ширину активной панели. Справа в UI-webview
@@ -1557,9 +1561,9 @@ impl Browser {
         // Полноэкранный режим: Rect вкладки задаём по ПОЛНОМУ
         // прямоугольнику монитора (rcMonitor) в физических пикселях,
         // а не по inner_size окна (невидимая DWM-рамка забирала
-        // 7-8px по краям). Видео-fs: весь монитор от (0, 0);
-        // ручной F11 с хромом: вся ширина, от низа хрома до низа
-        // монитора — каждый пиксель окна занят webview.
+        // 7-8px по краям). Оба fullscreen-режима: весь монитор
+        // строго от (0, 0) — заголовок скрыт, top = 0, каждый
+        // пиксель окна занят webview, фона главного меню сверху нет.
         let fs_rect: Option<Rect> =
             if self.is_video_fullscreen || self.manual_fs {
                 self.window
@@ -1567,7 +1571,7 @@ impl Browser {
                     .or_else(|| self.window.primary_monitor())
                     .map(|mon| {
                         let ms = mon.size();
-                        let top_phys = if self.is_video_fullscreen {
+                        let top_phys = if self.is_video_fullscreen || self.manual_fs {
                             0
                         } else {
                             (top as f64 * self.window.scale_factor()).round() as u32
@@ -1598,7 +1602,7 @@ impl Browser {
                         use windows::Win32::Foundation::RECT;
                         if let Some(hwnd) = window_hwnd(&self.window) {
                             if let Some((_, _, mw, mh)) = monitor_rect(hwnd) {
-                                let top_phys = if self.is_video_fullscreen {
+                                let top_phys = if self.is_video_fullscreen || self.manual_fs {
                                     0
                                 } else {
                                     (top as f64 * self.window.scale_factor()).round() as i32
@@ -1609,7 +1613,7 @@ impl Browser {
                                 let _ = unsafe {
                                     p.view.controller().SetBounds(RECT {
                                         left: 0,
-                                        top: if self.is_video_fullscreen {
+                                        top: if self.is_video_fullscreen || self.manual_fs {
                                             0
                                         } else {
                                             top_phys

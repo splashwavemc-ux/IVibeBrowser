@@ -1877,7 +1877,7 @@ export default function App() {
           {`@font-face{font-family:'SplashCustom';src:url('${p.fontUrl}')${fontFmt(p.fontUrl)};}`}
         </style>
       )}
-      <header style={vfs ? { display: "none" } : undefined}>
+      <header style={vfs || mfs ? { display: "none" } : undefined}>
         <div
           className={"tabs" + (dragging !== null ? " drag-active" : "")}
           onDragLeave={(e) => {
