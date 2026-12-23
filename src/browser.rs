@@ -571,22 +571,24 @@ fn attach_error_page_guard(view: &WebView, id: String, win: WindowId, proxy: Pro
     };
     use webview2_com::NavigationCompletedEventHandler;
     use wry::WebViewExtWindows;
+    // Settings() принадлежит ICoreWebView2, а не контроллеру: берём тот
+    // же объект, что controller.CoreWebView2() (wry view.webview()).
+    let wv = view.webview();
     let _ = unsafe {
         let mut settings: Option<ICoreWebView2Settings> = None;
-        if view.controller().Settings(&mut settings).is_ok() {
+        if wv.Settings(&mut settings).is_ok() {
             if let Some(s) = settings {
                 let _ = s.SetIsBuiltInErrorPageEnabled(false);
             }
         }
     };
-    let wv = view.webview();
     let _ = unsafe {
         wv.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |_sender, args| {
                 let Some(args) = args else { return Ok(()) };
-                let mut ok = false;
+                let mut ok = windows::core::BOOL::default();
                 args.IsSuccess(&mut ok)?;
-                if !ok {
+                if !ok.as_bool() {
                     let mut st = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                     let _ = args.WebErrorStatus(&mut st);
                     let _ = proxy.send_event(Msg::Update(
