@@ -832,6 +832,10 @@ pub struct Browser {
     engine: String,
     cookies_mode: String,
     download_dir: PathBuf,
+    /// Внешний URL из аргументов запуска (браузер по умолчанию):
+    /// ждёт подтверждения фронта ("external_done") — до тех пор
+    /// повторяется на каждом view, чтобы не потеряться при старте.
+    pending_open_url: Option<String>,
 }
 // Стандартная иконка окна — строго фото пользователя assets/my_logo.png
 // (никаких сгенерированных картинок: файл читается как есть).
@@ -1200,6 +1204,7 @@ impl Browser {
         private: bool,
         profile: String,
         db: &Db,
+        open_url: Option<String>,
     ) -> Result<Self> {
         let window = WindowBuilder::new()
             .with_title("SplashWaveMC - Браузер")
@@ -1315,6 +1320,7 @@ impl Browser {
             engine,
             cookies_mode,
             download_dir,
+            pending_open_url: open_url,
         };
         b.update_layout();
         Ok(b)
@@ -2208,6 +2214,19 @@ impl Browser {
         }
         Ok(())
     }
+    /// Внешняя ссылка (аргумент запуска): просим фронт открыть её
+    /// НОВОЙ ВКЛАДКОЙ внутри обычного UI — страница грузится штатным
+    /// путём view()/update_layout() под шапкой, полноэкранные флаги
+    /// не трогаем. Фронт отвечает external_done; до этого повторяем
+    /// отправку на каждом view (страховка от гонки на старте).
+    fn flush_pending_open_url(&mut self) {
+        if let Some(url) = self.pending_open_url.clone() {
+            let _ = self.ui.evaluate_script(&format!(
+                "window.eventSplashWaveMC?.(\"open_external\",{})",
+                json!(url)
+            ));
+        }
+    }
     fn view(&mut self, s: View) -> Result<()> {
         self.top = s.top;
         self.timeout = Duration::from_secs(s.timer.saturating_mul(60));
@@ -2283,6 +2302,7 @@ impl Browser {
             }
             self.update_layout();
             self.ui.focus()?;
+            self.flush_pending_open_url();
             return Ok(());
         }
         if !url.starts_with("https://") && !url.starts_with("http://") {
@@ -2336,7 +2356,7 @@ impl Browser {
             let mut builder=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,0.)).with_visible(true).with_background_color((25,25,30,255)).with_devtools(true)
  .with_navigation_handler(|u|u.starts_with("https://")||u.starts_with("http://")||u.starts_with("about:")||u.starts_with("data:")||u.starts_with("blob:"))
  .with_on_page_load_handler(move|event,url|{match event{PageLoadEvent::Started=>{let _=e.send_event(Msg::Update(id,"nav_start",json!([key,url])));}PageLoadEvent::Finished=>{let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}}})
- .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let mode=perms_popup.lock().map(|p|p.popups.clone()).unwrap_or_else(|_|"ask".to_owned());if mode=="allow"{return NewWindowResponse::Allow;}if mode=="block"{return NewWindowResponse::Deny;}let _=b.send_event(Msg::Command(id,"open_here".into(),json!([key_popup,url])));}NewWindowResponse::Deny})
+ .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let mode=perms_popup.lock().map(|p|p.popups.clone()).unwrap_or_else(|_|"ask".to_owned());if mode=="block"{return NewWindowResponse::Deny;}let _=b.send_event(Msg::Command(id,"open_here".into(),json!([key_popup,url])));}NewWindowResponse::Deny})
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
  .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||e.key==='Escape'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
  .with_ipc_handler(move|r|{let body=r.body();if body.len()<2000000{if let Ok(data)=serde_json::from_str::<Value>(body){if let Some("search_new_tab")=data["type"].as_str(){if let Some(q)=data["query"].as_str(){let _=d.send_event(Msg::Command(id,"search_new_tab".into(),json!(q)));}}else if let Some("translate_dom")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_dom".into(),json!([key_tr,data])));}else if let Some("translate_page")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_page".into(),json!([key_tr])));}else if let Some("prompt_save_password")=data["type"].as_str(){let _=d.send_event(Msg::Update(id,"prompt_save_password",json!({"id":key_pw,"origin":data["origin"].as_str().unwrap_or(""),"username":data["username"].as_str().unwrap_or(""),"password":data["password"].as_str().unwrap_or("")})));}else if let Some("nav_state")=data["type"].as_str(){let _=d.send_event(Msg::Update(id,"nav_state",json!({"id":key_meta,"state":data["state"].as_str().unwrap_or("")})));}else if let Some("page_meta")=data["type"].as_str(){let _=d.send_event(Msg::Update(id,"page_meta",json!({"id":key_meta,"title":data["title"].as_str().unwrap_or(""),"favicon":data["favicon"].as_str().unwrap_or("")})));}else if let Some("video_fullscreen")=data["type"].as_str(){let on=data["active"].as_bool().unwrap_or(false);println!("FS event: {:?}",on);let _=d.send_event(Msg::Update(id,"video_fullscreen",json!({"id":key_fs,"on":on})));}else if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
@@ -2397,6 +2417,7 @@ impl Browser {
         }
         // Финальную видимость/геометрию подтверждает update_layout()
         // по ViewMode; боковая панель (SideMenu) учтена там же.
+        self.flush_pending_open_url();
         Ok(())
     }
     fn save(&mut self, d: &Value, db: &Db) -> Result<()> {
@@ -2544,6 +2565,9 @@ impl Browser {
                 page.view.evaluate_script(&js)?;
             }
             "view" => self.view(serde_json::from_value(d.clone())?)?,
+            "external_done" => {
+                self.pending_open_url = None;
+            }
             "set_view_mode" => {
                 self.set_view_mode(ViewMode::from_json(d));
             }
@@ -2619,6 +2643,10 @@ impl Browser {
                         p.loading = Some((url.clone(), Instant::now()));
                         let _ = p.view.focus();
                     }
+                    // Геометрию/видимость подтверждает layout: страница
+                    // остаётся строго в рабочей области под шапкой,
+                    // UI не перекрывается даже после внешней навигации.
+                    self.update_layout();
                 }
             }
             "reset_background" => {

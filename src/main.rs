@@ -24,6 +24,14 @@ enum Msg {
     ApplyTranslate(WindowId, String, String),
 }
 type Proxy = EventLoopProxy<Msg>;
+/// Первый http(s)-URL в аргументах запуска: Windows передаёт его сюда,
+/// когда SplashWaveMC выбран браузером по умолчанию и ссылку открыли
+/// извне (Telegram, мессенджер, почта). Раньше аргументы игнорировались.
+fn external_url() -> Option<String> {
+    std::env::args()
+        .skip(1)
+        .find(|a| a.starts_with("http://") || a.starts_with("https://"))
+}
 fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -33,7 +41,7 @@ fn main() -> Result<()> {
     let db = db::Db::new()?;
     let el = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = el.create_proxy();
-    let first = Browser::new(&el, proxy.clone(), false, "Основной".into(), &db)?;
+    let first = Browser::new(&el, proxy.clone(), false, "Основной".into(), &db, external_url())?;
     let mut windows = HashMap::from([(first.window.id(), first)]);
     let mut tick = Instant::now();
     el.run(move |event, target, flow| {
@@ -118,7 +126,7 @@ fn main() -> Result<()> {
                 "window" => {
                     let private = data == true;
                     let profile = data.as_str().unwrap_or("Основной").to_owned();
-                    match Browser::new(target, proxy.clone(), private, profile, &db) {
+                    match Browser::new(target, proxy.clone(), private, profile, &db, None) {
                         Ok(b) => {
                             windows.insert(b.window.id(), b);
                         }

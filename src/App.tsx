@@ -723,6 +723,7 @@ export default function App() {
   // сессии (origin|username), чтобы не спамить повторами.
   const vaultKeyRef = useRef(""),
     declinedPw = useRef<Set<string>>(new Set()),
+    extOpened = useRef<Set<string>>(new Set()),
     tileIconIdx = useRef(-1),
     homeRef = useRef<HTMLElement>(null),
     clockElRef = useRef<HTMLDivElement>(null),
@@ -1221,6 +1222,25 @@ export default function App() {
         pending.get(d[0])?.(d[1]);
         pending.delete(d[0]);
       } else if (k === "popup") tab({ ...fresh(), url: d });
+      else if (k === "open_external") {
+        // Внешняя ссылка из аргументов запуска (браузер по умолчанию):
+        // новой вкладкой в обычном UI + ack Rust (external_done), чтобы
+        // pending-URL не повторялся. Дедуп — на случай повторной
+        // отправки до ack.
+        const u = typeof d === "string" ? d : "";
+        if (u && (u.startsWith("http://") || u.startsWith("https://"))) {
+          if (!extOpened.current.has(u)) {
+            extOpened.current.add(u);
+            const tabs = pRef.current.tabs;
+            update({
+              tabs: [...tabs, { ...fresh(), url: u }],
+              active: tabs.length,
+            });
+            open(-1);
+          }
+          if (native) send("external_done", u);
+        }
+      }
       else if (k === "search_new_tab") {
         // Контекстное меню страницы: новая вкладка с поиском — сразу
         // после текущей (соседняя), а не в конец списка.
