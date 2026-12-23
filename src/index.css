@@ -1232,6 +1232,8 @@ footer button,
   padding: 11px;
   box-sizing: border-box;
   object-fit: contain;
+  /* Источник теперь 256px: плавный даунскейл вместо «лесенок» 16px-иконки */
+  image-rendering: auto;
   display: block;
   animation: tilefav-in 0.25s ease;
 }
@@ -1249,5 +1251,6 @@ footer button,
   height: 16px;
   border-radius: 3px;
   object-fit: contain;
+  image-rendering: auto;
   flex-shrink: 0;
 }

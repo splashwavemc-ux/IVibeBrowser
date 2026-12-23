@@ -385,7 +385,9 @@ function TileFav({ name, link }: { name: string; link: string }) {
   const srcs = host
     ? [
         `https://icons.duckduckgo.com/ip3/${host}.ico`,
-        `https://www.google.com/s2/favicons?domain=${host}&sz=64`,
+        `https://www.google.com/s2/favicons?domain=${host}&sz=256`,
+        `https://${host}/apple-touch-icon.png`,
+        `https://${host}/apple-touch-icon-precomposed.png`,
         `https://${host}/favicon.ico`,
       ]
     : [];
@@ -424,7 +426,7 @@ function TabFav({ fav, url }: { fav?: string; url: string }) {
     ...(h
       ? [
           `https://icons.duckduckgo.com/ip3/${h}.ico`,
-          `https://www.google.com/s2/favicons?domain=${h}&sz=32`,
+          `https://www.google.com/s2/favicons?domain=${h}&sz=64`,
         ]
       : []),
   ];
