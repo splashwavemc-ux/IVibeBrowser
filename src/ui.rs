@@ -139,11 +139,8 @@ pub fn create(
         use wry::WebViewExtWindows as _;
         let _ = unsafe {
             // Settings() — метод ICoreWebView2 (view.webview()), не контроллера.
-            let mut settings: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings> = None;
-            if view.webview().Settings(&mut settings).is_ok() {
-                if let Some(s) = settings {
-                    let _ = s.SetIsBuiltInErrorPageEnabled(false);
-                }
+            if let Ok(settings) = view.webview().Settings() {
+                let _ = settings.SetIsBuiltInErrorPageEnabled(false);
             }
         };
     }

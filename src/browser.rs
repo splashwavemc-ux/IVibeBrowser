@@ -566,20 +566,15 @@ fn attach_video_fullscreen(_view: &WebView, _id: String, _win: WindowId, _proxy:
 /// заглушку SplashWaveMC (см. receive "nav_failed").
 #[cfg(target_os = "windows")]
 fn attach_error_page_guard(view: &WebView, id: String, win: WindowId, proxy: Proxy) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2Settings,
-    };
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_ERROR_STATUS;
     use webview2_com::NavigationCompletedEventHandler;
     use wry::WebViewExtWindows;
     // Settings() принадлежит ICoreWebView2, а не контроллеру: берём тот
     // же объект, что controller.CoreWebView2() (wry view.webview()).
     let wv = view.webview();
     let _ = unsafe {
-        let mut settings: Option<ICoreWebView2Settings> = None;
-        if wv.Settings(&mut settings).is_ok() {
-            if let Some(s) = settings {
-                let _ = s.SetIsBuiltInErrorPageEnabled(false);
-            }
+        if let Ok(settings) = wv.Settings() {
+            let _ = settings.SetIsBuiltInErrorPageEnabled(false);
         }
     };
     let _ = unsafe {
