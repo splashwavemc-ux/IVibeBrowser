@@ -38,7 +38,7 @@ impl Db {
         let path = root.join("profiles.sqlite");
         let db = Connection::open(&path)?;
         db.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;\
+            "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-2000;\
              CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY, state TEXT NOT NULL);\
              CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, url TEXT NOT NULL, ts INTEGER NOT NULL);\
              CREATE INDEX IF NOT EXISTS idx_history_profile ON history(profile, id DESC);",
@@ -48,7 +48,7 @@ impl Db {
         // (Telegram Web меняет title/метаданные часто) — синхронная
         // запись блокировала UI и давала микрозаморозки SPA.
         let writer = Connection::open(&path)?;
-        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-2000;")?;
         let (tx, rx) = std::sync::mpsc::channel::<DbWrite>();
         let worker = std::thread::spawn(move || {
             while let Ok(DbWrite::Save(id, data)) = rx.recv() {

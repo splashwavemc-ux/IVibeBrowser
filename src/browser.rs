@@ -726,6 +726,9 @@ fn suspend_page(p: &mut Page) {
         return;
     }
     let _ = p.view.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+    // Явно прячем контроллер: композитор выгружает графический слой
+    // неактивной вкладки (идемпотентно с wry set_visible в view()).
+    let _ = unsafe { p.view.controller().SetIsVisible(false) };
     let wv = p.view.webview();
     if let Ok(w3) = wv.cast::<ICoreWebView2_3>() {
         let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
@@ -744,6 +747,9 @@ fn resume_page(p: &mut Page) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
     use windows::core::Interface as _;
     use wry::{MemoryUsageLevel, WebViewExtWindows};
+    // Сначала показываем контроллер, затем Resume: слой возвращается
+    // в композитор до восстановления рендерера.
+    let _ = unsafe { p.view.controller().SetIsVisible(true) };
     let _ = p.view.set_memory_usage_level(MemoryUsageLevel::Normal);
     if p.suspended {
         let wv = p.view.webview();
