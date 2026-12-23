@@ -741,7 +741,8 @@ export default function App() {
     sitesElRef = useRef<HTMLDivElement>(null),
     stickerElRef = useRef<HTMLDivElement>(null),
     layGrab = useRef<[number, number]>([0, 0]),
-    pRef = useRef(p);
+    pRef = useRef(p),
+    saveRest = useRef<any>(null);
   pRef.current = p;
   const audio = useRef<HTMLAudioElement | null>(null),
     timer = useRef(0),
@@ -1127,7 +1128,12 @@ export default function App() {
     if (native) {
       const rest: any = { ...p };
       delete rest.history;
-      send("save", rest);
+      saveRest.current = rest;
+      // Debounce 300 мс: частые обновления метаданных страниц
+      // (Telegram меняет title счётчиком сообщений) раньше гоняли
+      // полный JSON состояния на каждый чих без паузы.
+      const id = window.setTimeout(() => send("save", rest), 300);
+      return () => window.clearTimeout(id);
     }
     else if (!priv) {
       try {
@@ -1137,6 +1143,13 @@ export default function App() {
       }
     }
   }, [p]);
+  // Финальный flush отложенного save при размонтировании.
+  useEffect(
+    () => () => {
+      if (native && saveRest.current) send("save", saveRest.current);
+    },
+    [],
+  );
   useEffect(() => {
     address(url);
     search("");

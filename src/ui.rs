@@ -50,6 +50,55 @@ fn shrink_image(bytes: &[u8], key: &str, ext: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Downscale уже лежащих в медиа-папке картинок (мигрированы до
+/// shrink_image или загружены файлом): проверка только заголовка
+/// (into_dimensions, без полного декода), пережатие — только если
+/// длинная сторона больше капа. Выполняется на старте, один раз.
+pub fn shrink_existing_media(profile: &str, state: &Value) {
+    let dir = media_dir(profile);
+    for key in ["bgimg", "logo", "avatar", "png"] {
+        let Some(s) = state[key].as_str() else {
+            continue;
+        };
+        let Some(name) = s.rsplit('/').next() else {
+            continue;
+        };
+        let name = name.split('?').next().unwrap_or(name);
+        let cap: u32 = if key == "bgimg" { 2560 } else { 1024 };
+        let path = dir.join(name);
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        let Some(fmt) = image::ImageFormat::from_extension(ext) else {
+            continue;
+        };
+        let Ok(mut reader) = image::ImageReader::open(&path) else {
+            continue;
+        };
+        reader.set_format(fmt);
+        let Ok((w, h)) = reader.into_dimensions() else {
+            continue;
+        };
+        if w.max(h) <= cap {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(img) = image::load_from_memory(&bytes) else {
+            continue;
+        };
+        let img = img.resize(cap, cap, image::imageops::FilterType::Lanczos3);
+        let mut out = Vec::new();
+        if img
+            .write_to(&mut std::io::Cursor::new(&mut out), fmt)
+            .is_ok()
+        {
+            let _ = std::fs::write(&path, out);
+        }
+    }
+}
+
 pub fn migrate_data_urls(profile: &str, state: &mut Value) {
     let Some(obj) = state.as_object_mut() else {
         return;

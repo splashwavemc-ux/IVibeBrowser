@@ -1331,6 +1331,7 @@ impl Browser {
         // короткие ссылки splashwave-media://.
         if !private {
             ui::migrate_data_urls(&profile, &mut state);
+            ui::shrink_existing_media(&profile, &state);
         }
         let path = if private {
             None
@@ -1614,16 +1615,19 @@ impl Browser {
         // верх окна, и его фон просвечивал полосой над страницей.
         // Сюда же приходит WindowEvent::Resized из main.rs — top=0 и
         // скрытый UI держатся при любом ресайзе.
-        let _ = self.ui.set_visible(!self.is_video_fullscreen && !self.manual_fs);
-        let _ = self.ui.set_bounds(bounds(&self.window, 0, 0.));
-        // UI полностью перекрыт живой страницей (WebTab): переводим
-        // главный webview в Low — Chromium сбрасывает его кэши и
-        // ресурсы, пока пользователь смотрит сайт (напр. Telegram).
-        // На стартовой и внутренних экранах — обратно Normal.
+        // UI полностью перекрыт живой страницей (WebTab): прячем его
+        // слой целиком (JS продолжает работать — события вкладок не
+        // теряются, в отличие от suspend) и переводим webview в Low —
+        // Chromium сбрасывает графику/кэши скрытого UI, пока
+        // пользователь смотрит сайт (напр. Telegram).
         let ui_covered = !self.is_video_fullscreen
             && !self.manual_fs
             && self.view_mode == ViewMode::WebTab
             && self.pages.contains_key(&self.current);
+        let _ = self
+            .ui
+            .set_visible(!self.is_video_fullscreen && !self.manual_fs && !ui_covered);
+        let _ = self.ui.set_bounds(bounds(&self.window, 0, 0.));
         if ui_covered != self.ui_low {
             self.ui_low = ui_covered;
             let _ = self.ui.set_memory_usage_level(if ui_covered {
