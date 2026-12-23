@@ -153,7 +153,7 @@ impl Db {
     /// и возвращает актуальный журнал профиля.
     pub fn take_history(&self, profile: &str, state: &mut Value) -> Vec<HistRow> {
         let count: i64 = self
-            .0
+            .conn
             .query_row(
                 "SELECT COUNT(*) FROM history WHERE profile=?",
                 [profile],
