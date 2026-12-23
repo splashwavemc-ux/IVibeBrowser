@@ -900,9 +900,6 @@ pub struct Browser {
     /// ждёт подтверждения фронта ("external_done") — до тех пор
     /// повторяется на каждом view, чтобы не потеряться при старте.
     pending_open_url: Option<String>,
-    /// Главный webview сейчас в MemoryUsageLevel::Low (полностью
-    /// перекрыт активной страницей) — чтобы не дёргать COM на каждый layout.
-    ui_low: bool,
 }
 // Стандартная иконка окна — строго фото пользователя assets/my_logo.png
 // (никаких сгенерированных картинок: файл читается как есть).
@@ -1389,7 +1386,6 @@ impl Browser {
             cookies_mode,
             download_dir,
             pending_open_url: open_url,
-            ui_low: false,
         };
         b.update_layout();
         Ok(b)
@@ -1615,28 +1611,20 @@ impl Browser {
         // верх окна, и его фон просвечивал полосой над страницей.
         // Сюда же приходит WindowEvent::Resized из main.rs — top=0 и
         // скрытый UI держатся при любом ресайзе.
-        // UI полностью перекрыт живой страницей (WebTab): прячем его
-        // слой целиком (JS продолжает работать — события вкладок не
-        // теряются, в отличие от suspend) и переводим webview в Low —
-        // Chromium сбрасывает графику/кэши скрытого UI, пока
-        // пользователь смотрит сайт (напр. Telegram).
-        let ui_covered = !self.is_video_fullscreen
-            && !self.manual_fs
-            && self.view_mode == ViewMode::WebTab
-            && self.pages.contains_key(&self.current);
-        let _ = self
-            .ui
-            .set_visible(!self.is_video_fullscreen && !self.manual_fs && !ui_covered);
+        // КРИТИЧНО: главный UI-webview НЕЛЬЗЯ прятать через
+        // set_visible(false) и НЕЛЬЗЯ переводить в
+        // MemoryUsageLevel::Low, пока окно НЕ в fullscreen.
+        // Контентная вкладка занимает только область НИЖЕ верхней
+        // панели (bounds от eff_top, ~92px сверху) — полоса вкладок
+        // и адресная строка живут именно в UI-webview на этой полосе.
+        // Скрытие UI при открытой вкладке (WebTab) оставляло сверху
+        // белый фон окна и полностью убивало верхнее меню.
+        // SetIsVisible(false)/Low применяются СТРОГО только к фоновым
+        // контентным страницам (suspend_page/resume_page и цикл
+        // страниц ниже) — главный webview сюда не входит и не должен
+        // входить никогда.
+        let _ = self.ui.set_visible(!self.is_video_fullscreen && !self.manual_fs);
         let _ = self.ui.set_bounds(bounds(&self.window, 0, 0.));
-        if ui_covered != self.ui_low {
-            use wry::WebViewExtWindows;
-            self.ui_low = ui_covered;
-            let _ = self.ui.set_memory_usage_level(if ui_covered {
-                wry::MemoryUsageLevel::Low
-            } else {
-                wry::MemoryUsageLevel::Normal
-            });
-        }
         // Split Layout: tab_webview не скрывается и не перекрывает панели UI —
         // он сужается справа на ширину активной панели. Справа в UI-webview
         // видна только сама панель, остальное закрыто вкладкой: фон главного
