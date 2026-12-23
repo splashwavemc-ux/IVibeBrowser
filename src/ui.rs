@@ -161,8 +161,13 @@ pub fn migrate_data_urls(profile: &str, state: &mut Value) {
 /// без упоминания Edg/ и с токеном SplashWaveMC в конце — сайты
 /// (Telegram Web и др.) видят SplashWaveMC, а не Microsoft Edge,
 /// и не блокируют вход из-за «устаревшего»/чужого браузера.
-pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 SplashWaveMC/1.0";
-pub const SLIM_WEBVIEW_ARGS: &str = "--process-per-site --renderer-process-limit=2 --disk-cache-size=52428800 --media-cache-size=8388608 --disable-background-networking --disable-component-update --disable-spell-checking --disable-default-apps --disable-sync --disable-translate --disable-component-extensions-with-background-pages --disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication,SpareRendererForSitePerProcess,InterestFeedContentSuggestions --js-flags=\"--max-old-space-size=96 --max-semi-space-size=2 --optimize-for-size\" --max-unused-resource-memory-usage-percentage=5 --aggressive-cache-discard --disable-dev-shm-usage --no-pings --disable-breakpad --disable-crash-reporter --disable-domain-reliability";
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 SplashWaveMC/1.0";
+/// Флаги окружения WebView2: кучи V8 не урезать ниже 512 МБ, без
+/// --optimize-for-size и малого --max-semi-space-size — тяжёлые SPA
+/// (Telegram Web A/K: WASM, воркеры, IndexedDB) иначе упираются в
+/// OOM/GC-трэшинг и висят на загрузке. Renderer-limit не ниже 4:
+/// UI + страница + ServiceWorker + медиа/крипто-воркер.
+pub const SLIM_WEBVIEW_ARGS: &str = "--process-per-site --renderer-process-limit=4 --disk-cache-size=268435456 --media-cache-size=8388608 --disable-background-networking --disable-component-update --disable-spell-checking --disable-default-apps --disable-sync --disable-translate --disable-component-extensions-with-background-pages --disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication,SpareRendererForSitePerProcess,InterestFeedContentSuggestions --js-flags=\"--max-old-space-size=512\" --max-unused-resource-memory-usage-percentage=5 --disable-dev-shm-usage --no-pings --disable-breakpad --disable-crash-reporter --disable-domain-reliability";
 pub fn create(
     win: &Window,
     proxy: Proxy,

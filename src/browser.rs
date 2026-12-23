@@ -499,7 +499,14 @@ fn attach_permissions(view: &WebView, perms: Arc<Mutex<PermState>>) {
                     COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camera",
                     COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "geo",
                     COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notifications",
-                    _ => return Ok(()),
+                    // Прочие виды (буфер обмена, midi, датчики и т.п.):
+                    // завершаем явным DENY — оставленный без ответа
+                    // запрос остаётся pending навсегда, и JS-промисы
+                    // страницы (Telegram) висят, не резолвясь.
+                    _ => {
+                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        return Ok(());
+                    }
                 };
                 let mut uri = windows::core::PWSTR::null();
                 args.Uri(&mut uri)?;
@@ -507,17 +514,16 @@ fn attach_permissions(view: &WebView, perms: Arc<Mutex<PermState>>) {
                 // Без блокировки COM-потока: если Mutex занят UI-потоком,
                 // не ждём (иначе взаимная блокировка с циклом событий).
                 let decision = perms.try_lock().ok().and_then(|p| p.decide(key, &origin));
-                if decision.is_none() && key == "notifications" {
-                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                    return Ok(());
-                }
-                if let Some(allow) = decision {
-                    args.SetState(if allow {
-                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
-                    } else {
-                        COREWEBVIEW2_PERMISSION_STATE_DENY
-                    })?;
-                }
+                // Решения нет (или Mutex не взяли через try_lock): явный
+                // DENY для ЛЮБОГО вида, не только notifications. Раньше
+                // mic/camera/geo без сохранённого решения уходили в
+                // вечный pending — промисы разрешений не резолвились.
+                let allow = decision.unwrap_or(false);
+                args.SetState(if allow {
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                } else {
+                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                })?;
                 Ok(())
             })),
             &mut 0,
@@ -2468,7 +2474,7 @@ impl Browser {
             let mut builder=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,0.)).with_visible(true).with_background_color((25,25,30,255)).with_user_agent(ui::USER_AGENT).with_devtools(true)
  .with_navigation_handler(move |u|{if u.starts_with("https://")||u.starts_with("http://")||u.starts_with("about:")||u.starts_with("data:")||u.starts_with("blob:"){return true;}if u.starts_with("tg:")||u.contains("://"){let _=navp.send_event(Msg::Command(id,"open_external_url".into(),json!(u.to_owned())));}false})
  .with_on_page_load_handler(move|event,url|{match event{PageLoadEvent::Started=>{let _=e.send_event(Msg::Update(id,"nav_start",json!([key,url])));}PageLoadEvent::Finished=>{let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}}})
- .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let mode=perms_popup.lock().map(|p|p.popups.clone()).unwrap_or_else(|_|"ask".to_owned());if mode=="block"{return NewWindowResponse::Deny;}let _=b.send_event(Msg::Command(id,"open_here".into(),json!([key_popup,url])));}NewWindowResponse::Deny})
+ .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let mode=perms_popup.try_lock().ok().map(|p|p.popups.clone()).unwrap_or_else(||"block".to_owned());if mode=="block"{return NewWindowResponse::Deny;}let _=b.send_event(Msg::Command(id,"open_here".into(),json!([key_popup,url])));}NewWindowResponse::Deny})
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
  .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||e.key==='Escape'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
  .with_ipc_handler(move|r|{let body=r.body();if body.len()<2000000{if let Ok(data)=serde_json::from_str::<Value>(body){if let Some("search_new_tab")=data["type"].as_str(){if let Some(q)=data["query"].as_str(){let _=d.send_event(Msg::Command(id,"search_new_tab".into(),json!(q)));}}else if let Some("translate_dom")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_dom".into(),json!([key_tr,data])));}else if let Some("translate_page")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_page".into(),json!([key_tr])));}else if let Some("prompt_save_password")=data["type"].as_str(){let _=d.send_event(Msg::Update(id,"prompt_save_password",json!({"id":key_pw,"origin":data["origin"].as_str().unwrap_or(""),"username":data["username"].as_str().unwrap_or(""),"password":data["password"].as_str().unwrap_or("")})));}else if let Some("nav_state")=data["type"].as_str(){let _=d.send_event(Msg::Update(id,"nav_state",json!({"id":key_meta,"state":data["state"].as_str().unwrap_or("")})));}else if let Some("page_meta")=data["type"].as_str(){let _=d.send_event(Msg::Update(id,"page_meta",json!({"id":key_meta,"title":data["title"].as_str().unwrap_or(""),"favicon":data["favicon"].as_str().unwrap_or("")})));}else if let Some("video_fullscreen")=data["type"].as_str(){let on=data["active"].as_bool().unwrap_or(false);println!("FS event: {:?}",on);let _=d.send_event(Msg::Update(id,"video_fullscreen",json!({"id":key_fs,"on":on})));}else if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
