@@ -53,6 +53,9 @@ struct Page {
     /// Вкладка содержит HTML5-fullscreen элемент (видео на весь экран):
     /// окно браузера — fullscreen поверх панели задач, тулбар скрыт.
     is_video_fullscreen: bool,
+    /// Показана наша страница-заглушка ошибки навигации (нет сети и т.п.):
+    /// повторные nav_failed её не перезагружают, reload идёт по p.url.
+    is_error: bool,
 }
 
 /// Железобетонная нормализация адреса на стороне Rust (страховка к фронтовой):
@@ -135,17 +138,25 @@ fn normalize_url(raw: &str, engine: &str) -> String {
     )
 }
 
-/// Локальная страница-заглушка при зависшей загрузке (таймаут 15 с):
+/// Локальная страница-заглушка SplashWaveMC при зависшей загрузке и
+/// ошибках навигации (нет сети, сервер недоступен):
 /// вместо бесконечного чёрного экрана — объяснение и кнопка «Обновить».
-const ERROR_PAGE_TEMPLATE: &str = r##"<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Не удалось загрузить страницу</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#191526;color:#e8e6f5;font-family:system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box}h1{font-size:22px;margin:0 0 10px}p{opacity:.75;margin:6px 0;overflow-wrap:anywhere}.url{color:#b599ff;opacity:1;font-size:14px}a.btn{display:inline-block;margin-top:18px;padding:10px 22px;border-radius:999px;background:#7c5cd6;color:#fff;text-decoration:none;font-size:15px}a.btn:hover{background:#9471eb}</style></head><body><div><h1>Не удалось загрузить страницу</h1><p class="url">__URL__</p><p>Сайт не ответил за 40 секунд. Проверьте соединение<br>или попробуйте загрузить страницу ещё раз.</p><a class="btn" href="__URL__">Обновить</a></div></body></html>"##;
+const ERROR_PAGE_TEMPLATE: &str = r##"<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Не удалось загрузить страницу</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#191526;color:#e8e6f5;font-family:system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box}h1{font-size:22px;margin:0 0 10px}p{opacity:.75;margin:6px 0;overflow-wrap:anywhere}.url{color:#b599ff;opacity:1;font-size:14px}a.btn{display:inline-block;margin-top:18px;padding:10px 22px;border-radius:999px;background:#7c5cd6;color:#fff;text-decoration:none;font-size:15px}a.btn:hover{background:#9471eb}</style></head><body><div><h1>Не удалось загрузить страницу</h1><p class="url">__URL__</p><p>__MSG__</p><a class="btn" href="__URL__">Обновить</a></div></body></html>"##;
 fn error_page(url: &str) -> String {
+    error_page_msg(url, "Сайт не ответил за 40 секунд. Проверьте соединение<br>или попробуйте загрузить страницу ещё раз.")
+}
+/// Та же заглушка, но для ошибки навигации (нет интернета и т.п.).
+fn error_page_net(url: &str) -> String {
+    error_page_msg(url, "Нет соединения с интернетом или сайт недоступен.<br>Проверьте сеть и попробуйте загрузить страницу ещё раз.")
+}
+fn error_page_msg(url: &str, msg: &str) -> String {
     // Без format!: фигурные скобки CSS внутри format! ломают компиляцию.
     let esc = url
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;");
-    ERROR_PAGE_TEMPLATE.replace("__URL__", &esc)
+    ERROR_PAGE_TEMPLATE.replace("__URL__", &esc).replace("__MSG__", msg)
 }
 
 /// Разрешения сайтов и настройки из состояния фронта (SQLite):
@@ -548,6 +559,50 @@ fn attach_video_fullscreen(view: &WebView, id: String, win: WindowId, proxy: Pro
 }
 #[cfg(not(target_os = "windows"))]
 fn attach_video_fullscreen(_view: &WebView, _id: String, _win: WindowId, _proxy: Proxy) {}
+
+/// Ошибки навигации без стандартного экрана Edge: отключаем встроенную
+/// страницу ошибок WebView2 (IsBuiltInErrorPageEnabled = false) и ловим
+/// NavigationCompleted с IsSuccess == false — Rust подгружает нашу
+/// заглушку SplashWaveMC (см. receive "nav_failed").
+#[cfg(target_os = "windows")]
+fn attach_error_page_guard(view: &WebView, id: String, win: WindowId, proxy: Proxy) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2Settings,
+    };
+    use webview2_com::NavigationCompletedEventHandler;
+    use wry::WebViewExtWindows;
+    let _ = unsafe {
+        let mut settings: Option<ICoreWebView2Settings> = None;
+        if view.controller().Settings(&mut settings).is_ok() {
+            if let Some(s) = settings {
+                let _ = s.SetIsBuiltInErrorPageEnabled(false);
+            }
+        }
+    };
+    let wv = view.webview();
+    let _ = unsafe {
+        wv.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut ok = false;
+                args.IsSuccess(&mut ok)?;
+                if !ok {
+                    let mut st = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                    let _ = args.WebErrorStatus(&mut st);
+                    let _ = proxy.send_event(Msg::Update(
+                        win,
+                        "nav_failed",
+                        json!({ "id": id.clone(), "status": st.0 }),
+                    ));
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )
+    };
+}
+#[cfg(not(target_os = "windows"))]
+fn attach_error_page_guard(_view: &WebView, _id: String, _win: WindowId, _proxy: Proxy) {}
 
 /// Подстроки рекламных/аналитических хостов: запросы к ним на уровне
 /// сети WebView2 получают пустой ответ 403 вместо настоящих ресурсов.
@@ -2013,6 +2068,32 @@ impl Browser {
             }
             return;
         }
+        if k == "nav_failed" {
+            // NavigationCompleted с IsSuccess == false (нет сети, DNS,
+            // сервер недоступен): встроенный экран Edge отключён,
+            // показываем нашу заглушку SplashWaveMC. Циклы гасит is_error.
+            let tab_id = d.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(p) = self.pages.get_mut(tab_id) {
+                if !p.is_error {
+                    let failed = p
+                        .loading
+                        .as_ref()
+                        .map(|(u, _)| u.clone())
+                        .filter(|u| !u.is_empty())
+                        .unwrap_or_else(|| p.url.clone());
+                    p.is_error = true;
+                    p.loading = None;
+                    if !failed.is_empty() {
+                        let _ = p.view.load_html(&error_page_net(&failed));
+                    }
+                    let _ = self.ui.evaluate_script(&format!(
+                        "window.eventSplashWaveMC?.({},{d})",
+                        json!("nav_error")
+                    ));
+                }
+            }
+            return;
+        }
         if k == "nav_state" {
             // Ответ страницы на запрос в nav_timeout: document.readyState.
             // Если DOM уже живой — контент начался, заглушку не показываем
@@ -2025,6 +2106,7 @@ impl Browser {
                 if let Some((u, t)) = pending {
                     if state == "loading" && t.elapsed() >= Duration::from_secs(40) {
                         p.loading = None;
+                        p.is_error = true;
                         let _ = p.view.load_html(&error_page(&u));
                         let _ = self.ui.evaluate_script(&format!(
                             "window.eventSplashWaveMC?.({},{d})",
@@ -2070,6 +2152,7 @@ impl Browser {
                     // Hard-таймаут (страница не ответила на запрос
                     // readyState: JS выключен или поток завис) — заглушка.
                     p.loading = None;
+                    p.is_error = true;
                     let _ = p.view.load_html(&error_page(url));
                     let _ = self.ui.evaluate_script(&format!(
                         "window.eventSplashWaveMC?.({},{d})",
@@ -2093,6 +2176,7 @@ impl Browser {
             // для JS: иначе фронт ушёл бы по ним в поиск по кругу.
             let local = url.is_empty()
                 || url == "about:blank"
+                || url.starts_with("data:")
                 || url.starts_with("splashwave://");
             let Some(page) = self.pages.get_mut(key) else {
                 return;
@@ -2104,6 +2188,9 @@ impl Browser {
             // взведённым — через положенное время он ложно показывал
             // заглушку поверх уже загруженного сайта.
             page.loading = None;
+            if url.starts_with("http://") || url.starts_with("https://") {
+                page.is_error = false;
+            }
             if local {
                 return;
             }
@@ -2193,12 +2280,14 @@ impl Browser {
             let cur = p.view.url().ok()?;
             let local = cur.is_empty()
                 || cur == "about:blank"
+                || cur.starts_with("data:")
                 || cur.starts_with("splashwave://");
             local.then(|| p.url.clone())
         });
         if let Some(u) = retry.filter(|u| !u.is_empty()) {
             if let Some(p) = self.pages.get_mut(&self.current) {
                 p.view.load_url(&u)?;
+                p.is_error = false;
                 p.loading = Some((u, Instant::now()));
                 let _ = p.view.focus();
             }
@@ -2360,7 +2449,7 @@ impl Browser {
  .with_download_started_handler(move|url,_|{let _=c.send_event(Msg::Command(id,"download".into(),json!(url)));false})
  .with_initialization_script("addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='F11'||e.key==='Escape'||(e.ctrlKey||e.metaKey)&&['f','t','h','p','j','l','w'].includes(e.key.toLowerCase()))){e.preventDefault();window.ipc.postMessage(JSON.stringify({key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey}))}},true)")
  .with_ipc_handler(move|r|{let body=r.body();if body.len()<2000000{if let Ok(data)=serde_json::from_str::<Value>(body){if let Some("search_new_tab")=data["type"].as_str(){if let Some(q)=data["query"].as_str(){let _=d.send_event(Msg::Command(id,"search_new_tab".into(),json!(q)));}}else if let Some("translate_dom")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_dom".into(),json!([key_tr,data])));}else if let Some("translate_page")=data["type"].as_str(){let _=d.send_event(Msg::Command(id,"translate_page".into(),json!([key_tr])));}else if let Some("prompt_save_password")=data["type"].as_str(){let _=d.send_event(Msg::Update(id,"prompt_save_password",json!({"id":key_pw,"origin":data["origin"].as_str().unwrap_or(""),"username":data["username"].as_str().unwrap_or(""),"password":data["password"].as_str().unwrap_or("")})));}else if let Some("nav_state")=data["type"].as_str(){let _=d.send_event(Msg::Update(id,"nav_state",json!({"id":key_meta,"state":data["state"].as_str().unwrap_or("")})));}else if let Some("page_meta")=data["type"].as_str(){let _=d.send_event(Msg::Update(id,"page_meta",json!({"id":key_meta,"title":data["title"].as_str().unwrap_or(""),"favicon":data["favicon"].as_str().unwrap_or("")})));}else if let Some("video_fullscreen")=data["type"].as_str(){let on=data["active"].as_bool().unwrap_or(false);println!("FS event: {:?}",on);let _=d.send_event(Msg::Update(id,"video_fullscreen",json!({"id":key_fs,"on":on})));}else if let Some("f"|"F"|"t"|"T"|"h"|"j"|"l"|"p"|"w"|"F11"|"Escape")=data["key"].as_str(){let _=d.send_event(Msg::Update(id,"key",data));}}}})
- .with_initialization_script("try{var swFs=function(){var el=document.fullscreenElement||document.webkitFullscreenElement||null;try{if(el){if(!document.getElementById('sw-fs-fix')){var st=document.createElement('style');st.id='sw-fs-fix';st.textContent='html,body{background:#000!important;overflow:hidden!important;margin:0!important;padding:0!important}:fullscreen,:-webkit-full-screen{width:100vw!important;height:100vh!important;background:#000!important}';(document.head||document.documentElement).appendChild(st);}}else{var old=document.getElementById('sw-fs-fix');if(old)old.remove();}}catch(err){}try{window.ipc.postMessage(JSON.stringify({type:'video_fullscreen',active:!!el}));}catch(err){}};document.addEventListener('fullscreenchange',swFs,true);document.addEventListener('webkitfullscreenchange',swFs,true);document.addEventListener('click',function(e){var t=e.target;if(t&&t.closest&&t.closest('.ytp-fullscreen-button')){try{window.ipc.postMessage(JSON.stringify({type:'video_fullscreen',active:!document.fullscreenElement}));}catch(err){}}},true);}catch(err){}")
+ .with_initialization_script("try{var swFs=function(){var el=document.fullscreenElement||document.webkitFullscreenElement||null;try{if(el){if(!document.getElementById('sw-fs-fix')){var st=document.createElement('style');st.id='sw-fs-fix';st.textContent='html,body{background:#000!important;overflow:hidden!important;margin:0!important;padding:0!important}:fullscreen,:-webkit-full-screen{width:100vw!important;height:100vh!important;background:#000!important}';(document.head||document.documentElement).appendChild(st);}}else{var old=document.getElementById('sw-fs-fix');if(old)old.remove();}}catch(err){}try{window.ipc.postMessage(JSON.stringify({type:'video_fullscreen',active:!!el}));}catch(err){}};document.addEventListener('fullscreenchange',swFs,true);document.addEventListener('webkitfullscreenchange',swFs,true);}catch(err){}")
  .with_initialization_script("try{(function(){var lastK='',lastT=0;function vis(el){return el&&el.getClientRects().length>0&&!el.disabled;}function findUser(pw){var f=pw.closest?pw.closest('form'):null;var roots=f?[f,document]:[document];var sels=['input[autocomplete=\"username\"]','input[type=\"email\"]','input[name*=\"user\" i]','input[name*=\"login\" i]','input[name*=\"email\" i]','input[id*=\"user\" i]','input[id*=\"login\" i]'];for(var r=0;r<roots.length;r++){for(var s=0;s<sels.length;s++){var n=roots[r].querySelector(sels[s]);if(n&&vis(n))return n.value||'';}}var all=Array.prototype.slice.call((f||document).querySelectorAll('input'));var idx=all.indexOf(pw);for(var i=idx-1;i>=0;i--){var t=all[i].type;if((t==='text'||t==='tel'||t==='')&&vis(all[i]))return all[i].value||'';}return '';}function fire(){var h=location.hostname;if(location.protocol!=='https:'&&h!=='localhost'&&h!=='127.0.0.1'&&h!=='[::1]')return;var pws=document.querySelectorAll('input[type=\"password\"]');var pw=null;for(var i=0;i<pws.length;i++){if(pws[i].value){pw=pws[i];break;}}if(!pw)return;var user=findUser(pw);var k=location.origin+'|'+user;var now=Date.now();if(k===lastK&&now-lastT<2000)return;lastK=k;lastT=now;try{window.ipc.postMessage(JSON.stringify({type:'prompt_save_password',origin:location.origin,username:user,password:pw.value}));}catch(err){}}document.addEventListener('submit',function(){setTimeout(fire,0);},true);document.addEventListener('keydown',function(e){if(e.key==='Enter'&&e.target&&e.target.type==='password')setTimeout(fire,50);},true);document.addEventListener('click',function(e){var t=e.target;if(t&&t.closest&&t.closest('button[type=\"submit\"],input[type=\"submit\"],button:not([type])'))setTimeout(fire,50);},true);})();}catch(err){}")
  .with_initialization_script("try{window.open=function(u){if(u)window.location.href=u;return null;};document.addEventListener('click',function(e){if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a||a.hasAttribute('download'))return;var h=a.href||'';if((h.indexOf('http://')===0||h.indexOf('https://')===0)&&(a.getAttribute('target')||'').toLowerCase()==='_blank'){e.preventDefault();e.stopPropagation();window.location.href=h;}},true);}catch(err){}")
  .with_initialization_script("try{var cm=null;function cmClose(){if(cm){cm.remove();cm=null;}}document.addEventListener('mousedown',function(e){if(cm&&e.button===0&&!cm.contains(e.target))cmClose();},true);document.addEventListener('keydown',function(e){if(e.key==='Escape')cmClose();},true);window.addEventListener('blur',cmClose);document.addEventListener('contextmenu',function(e){if(e.defaultPrevented)return;var sel0=window.getSelection();var selText0=sel0?sel0.toString().trim():'';if(!selText0&&e.target&&e.target.closest&&e.target.closest('canvas,wc-chess-board,.board'))return;e.preventDefault();e.stopPropagation();cmClose();var sel=window.getSelection();var text=sel?sel.toString():'';var selText=text.trim();var tgt=e.target;var field=tgt&&tgt.closest?tgt.closest('input,textarea'):null;var editable=!!(tgt&&tgt.isContentEditable);var items=[];function item(label,fn){items.push({label:label,fn:fn});}if(selText.length>0){item('Копировать',function(){var ok=false;try{ok=document.execCommand('copy');}catch(err){}if(!ok&&navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).catch(function(){});}});var snip=selText.slice(0,25)+(selText.length>25?'...':'');item('Найти «'+snip+'» в браузере',function(){try{window.ipc.postMessage(JSON.stringify({type:'search_new_tab',query:selText.slice(0,1000)}));}catch(err){}});item('Перевести страницу',function(){try{window.ipc.postMessage(JSON.stringify({type:'translate_page'}));}catch(err){}});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});}else{item('Назад',function(){window.history.back();});item('Вперёд',function(){window.history.forward();});item('Перезагрузить',function(){window.location.reload();});item('Перевести страницу',function(){try{window.ipc.postMessage(JSON.stringify({type:'translate_page'}));}catch(err){}});item('Выделить всё',function(){try{document.execCommand('selectAll');}catch(err){}});if(field||editable){item('Вставить',function(){var el=field||tgt;var paste=function(t){try{el.focus();if(el.setRangeText){var s=typeof el.selectionStart==='number'?el.selectionStart:0;var en=typeof el.selectionEnd==='number'?el.selectionEnd:s;el.setRangeText(t,s,en,'end');el.dispatchEvent(new Event('input',{bubbles:true}));}else{document.execCommand('paste');}}catch(err){try{document.execCommand('paste');}catch(e2){}}};if(navigator.clipboard&&navigator.clipboard.readText){navigator.clipboard.readText().then(paste).catch(function(){try{document.execCommand('paste');}catch(err){}});}else{try{document.execCommand('paste');}catch(err){}}});}}cm=document.createElement('div');cm.style.cssText='position:fixed;z-index:2147483647;min-width:190px;padding:5px;background:#1d1f26;color:#e8e8f2;border:1px solid rgba(255,255,255,0.12);border-radius:9px;box-shadow:0 10px 32px rgba(0,0,0,0.5);font:13px system-ui,sans-serif;';items.forEach(function(it){var b=document.createElement('div');b.textContent=it.label;b.style.cssText='padding:6px 11px;border-radius:6px;cursor:pointer;white-space:nowrap;';b.addEventListener('mouseenter',function(){b.style.background='rgba(167,139,250,0.25)';});b.addEventListener('mouseleave',function(){b.style.background='transparent';});b.addEventListener('click',function(ev){ev.stopPropagation();cmClose();it.fn();});cm.appendChild(b);});document.body.appendChild(cm);var x=e.clientX,y=e.clientY;var mw=cm.offsetWidth,mh=cm.offsetHeight;if(x+mw>window.innerWidth-6)x=Math.max(6,window.innerWidth-mw-6);if(y+mh>window.innerHeight-6)y=Math.max(6,window.innerHeight-mh-6);cm.style.left=x+'px';cm.style.top=y+'px';},false);}catch(err){}")
@@ -2386,6 +2475,12 @@ impl Browser {
                 self.window.id(),
                 self.proxy.clone(),
             );
+            attach_error_page_guard(
+                &view,
+                self.current.clone(),
+                self.window.id(),
+                self.proxy.clone(),
+            );
             let loading = Some((url.clone(), Instant::now()));
             self.pages.insert(
                 self.current.clone(),
@@ -2397,6 +2492,7 @@ impl Browser {
                     loading,
                     suspended: false,
                     is_video_fullscreen: false,
+                    is_error: false,
                 },
             );
         }

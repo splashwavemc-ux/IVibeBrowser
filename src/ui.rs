@@ -132,5 +132,19 @@ pub fn create(
         builder = builder.with_additional_browser_args(SLIM_WEBVIEW_ARGS);
     }
     let view=builder.build_as_child(win)?;
+    // Встроенный экран ошибок Edge не нужен и главному окну: при сбое
+    // загрузки UI показываем пустой фон, а не edge://-страницу.
+    #[cfg(target_os = "windows")]
+    {
+        use wry::WebViewExtWindows as _;
+        let _ = unsafe {
+            let mut settings: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings> = None;
+            if view.controller().Settings(&mut settings).is_ok() {
+                if let Some(s) = settings {
+                    let _ = s.SetIsBuiltInErrorPageEnabled(false);
+                }
+            }
+        };
+    }
     Ok(view)
 }
