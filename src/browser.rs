@@ -2439,7 +2439,7 @@ impl Browser {
             let key_pw = key.clone();
             let key_meta = key.clone();
             let init=format!(r#"window.SplashWaveMC=Object.freeze({{version:'0.1.0',addStyle(css){{let el=document.createElement('style');el.textContent=css;document.documentElement.append(el)}}}});window.addEventListener('DOMContentLoaded',()=>{{SplashWaveMC.addStyle({});{}\n}});"#,json!(s.css),s.script).replace("\\n});","\n});");
-            let mut builder=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,0.)).with_visible(true).with_background_color((25,25,30,255)).with_devtools(true)
+            let mut builder=WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(self.private || s.inc).with_bounds(bounds(&self.window,self.top,0.)).with_visible(true).with_background_color((25,25,30,255)).with_user_agent(ui::USER_AGENT).with_devtools(true)
  .with_navigation_handler(|u|u.starts_with("https://")||u.starts_with("http://")||u.starts_with("about:")||u.starts_with("data:")||u.starts_with("blob:"))
  .with_on_page_load_handler(move|event,url|{match event{PageLoadEvent::Started=>{let _=e.send_event(Msg::Update(id,"nav_start",json!([key,url])));}PageLoadEvent::Finished=>{let _=a.send_event(Msg::Update(id,"location",json!([key,url])));}}})
  .with_new_window_req_handler(move|url,_|{if url.starts_with("https://")||url.starts_with("http://"){let mode=perms_popup.lock().map(|p|p.popups.clone()).unwrap_or_else(|_|"ask".to_owned());if mode=="block"{return NewWindowResponse::Deny;}let _=b.send_event(Msg::Command(id,"open_here".into(),json!([key_popup,url])));}NewWindowResponse::Deny})
@@ -3046,6 +3046,7 @@ impl Browser {
                     let temp = WebViewBuilder::new_with_web_context(&mut self.ctx)
                         .with_incognito(inc)
                         .with_background_color((25, 25, 30, 255))
+                        .with_user_agent(ui::USER_AGENT)
                         .with_visible(false)
                         .build_as_child(&self.window)?;
                     temp.clear_all_browsing_data()?;

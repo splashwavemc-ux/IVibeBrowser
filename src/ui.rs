@@ -80,6 +80,11 @@ pub fn migrate_data_urls(profile: &str, state: &mut Value) {
 /// сайт и лимит в 2 рендер-процесса, кэши диска ограничены, без
 /// фоновой сети/component-update/sync/translate, отключён
 /// BackForwardCache (не держит замороженные копии страниц в ОЗУ).
+/// User-Agent всех WebView проекта: актуальный Chromium (Chrome/131)
+/// без упоминания Edg/ и с токеном SplashWaveMC в конце — сайты
+/// (Telegram Web и др.) видят SplashWaveMC, а не Microsoft Edge,
+/// и не блокируют вход из-за «устаревшего»/чужого браузера.
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 SplashWaveMC/1.0";
 pub const SLIM_WEBVIEW_ARGS: &str = "--process-per-site --renderer-process-limit=2 --disk-cache-size=52428800 --media-cache-size=33554432 --disable-background-networking --disable-component-update --disable-default-apps --disable-sync --disable-translate --disable-component-extensions-with-background-pages --disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication --js-flags=\"--max-old-space-size=128 --optimize-for-size\" --max-unused-resource-memory-usage-percentage=5 --disable-dev-shm-usage --no-pings --disable-breakpad --disable-crash-reporter --disable-domain-reliability";
 pub fn create(
     win: &Window,
@@ -98,7 +103,7 @@ pub fn create(
     let media = media_dir(profile);
     // Общий WebContext окна (тот же, что у вкладок): UI и страницы делят
     // один браузерный и GPU-процессы движка вместо отдельных env.
-    let mut builder=WebViewBuilder::new_with_web_context(ctx).with_incognito(private).with_background_color((25,25,30,255)).with_custom_protocol("splashwave".into(),|_,request|{
+    let mut builder=WebViewBuilder::new_with_web_context(ctx).with_incognito(private).with_background_color((25,25,30,255)).with_user_agent(USER_AGENT).with_custom_protocol("splashwave".into(),|_,request|{
  let (status,mime,body):(u16,_,&'static [u8])=match request.uri().path(){
  "/"|"/index.html"=>(200,"text/html; charset=utf-8",include_bytes!(concat!(env!("OUT_DIR"),"/index.html"))),
  "/dusk.jpg"=>(200,"image/jpeg",include_bytes!("../public/dusk.jpg")),
