@@ -165,9 +165,12 @@ pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 /// Флаги окружения WebView2: кучи V8 не урезать ниже 512 МБ, без
 /// --optimize-for-size и малого --max-semi-space-size — тяжёлые SPA
 /// (Telegram Web A/K: WASM, воркеры, IndexedDB) иначе упираются в
-/// OOM/GC-трэшинг и висят на загрузке. Renderer-limit не ниже 4:
-/// UI + страница + ServiceWorker + медиа/крипто-воркер.
-pub const SLIM_WEBVIEW_ARGS: &str = "--process-per-site --renderer-process-limit=4 --disk-cache-size=268435456 --media-cache-size=8388608 --disable-background-networking --disable-component-update --disable-spell-checking --disable-default-apps --disable-sync --disable-translate --disable-component-extensions-with-background-pages --disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication,SpareRendererForSitePerProcess,InterestFeedContentSuggestions --js-flags=\"--max-old-space-size=512\" --max-unused-resource-memory-usage-percentage=5 --disable-dev-shm-usage --no-pings --disable-breakpad --disable-crash-reporter --disable-domain-reliability";
+/// OOM/GC-трэшинг и висят на загрузке. Лимит renderer-процессов и
+/// --max-unused-resource-memory-usage НЕ задаём (дефолты Chromium):
+/// эти рычаги оптимизации под давлением памяти от тяжёлого
+/// Telegram выбивали рендерер главного UI — верхняя панель
+/// оставалась белой и неживой.
+pub const SLIM_WEBVIEW_ARGS: &str = "--process-per-site --disk-cache-size=268435456 --media-cache-size=8388608 --disable-background-networking --disable-component-update --disable-spell-checking --disable-default-apps --disable-sync --disable-translate --disable-component-extensions-with-background-pages --disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication,SpareRendererForSitePerProcess,InterestFeedContentSuggestions --js-flags=\"--max-old-space-size=512\" --disable-dev-shm-usage --no-pings --disable-breakpad --disable-crash-reporter --disable-domain-reliability";
 pub fn create(
     win: &Window,
     proxy: Proxy,

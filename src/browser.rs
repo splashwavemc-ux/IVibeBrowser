@@ -906,6 +906,11 @@ pub struct Browser {
     /// ждёт подтверждения фронта ("external_done") — до тех пор
     /// повторяется на каждом view, чтобы не потеряться при старте.
     pending_open_url: Option<String>,
+    /// Последний применённый MemoryUsageLevel главного webview:
+    /// Low — только пока UI физически скрыт в fullscreen, иначе
+    /// всегда Normal. Init true: первый update_layout явно
+    /// выставит Normal.
+    ui_low: bool,
 }
 // Стандартная иконка окна — строго фото пользователя assets/my_logo.png
 // (никаких сгенерированных картинок: файл читается как есть).
@@ -1392,6 +1397,7 @@ impl Browser {
             cookies_mode,
             download_dir,
             pending_open_url: open_url,
+            ui_low: true,
         };
         b.update_layout();
         Ok(b)
@@ -1500,6 +1506,11 @@ impl Browser {
     fn eff_top(&self) -> u32 {
         if self.is_video_fullscreen || self.manual_fs {
             0
+        } else if self.top == 0 {
+            // Страховка: фронт всегда шлёт 92/126. Ноль вне fullscreen
+            // означал бы bounds страницы от самого верха окна —
+            // контент накрыл бы верхнюю панель белым фоном загрузки.
+            92
         } else {
             self.top
         }
@@ -1631,6 +1642,20 @@ impl Browser {
         // входить никогда.
         let _ = self.ui.set_visible(!self.is_video_fullscreen && !self.manual_fs);
         let _ = self.ui.set_bounds(bounds(&self.window, 0, 0.));
+        // Инвариант уровня памяти UI: Low — ТОЛЬКО пока он физически
+        // скрыт в fullscreen; во всех остальных режимах всегда
+        // Normal. Видимая панель не должна попадать под сброс
+        // рендерера при давлении памяти от тяжёлой страницы.
+        let ui_want_low = self.is_video_fullscreen || self.manual_fs;
+        if ui_want_low != self.ui_low {
+            use wry::WebViewExtWindows;
+            self.ui_low = ui_want_low;
+            let _ = self.ui.set_memory_usage_level(if ui_want_low {
+                wry::MemoryUsageLevel::Low
+            } else {
+                wry::MemoryUsageLevel::Normal
+            });
+        }
         // Split Layout: tab_webview не скрывается и не перекрывает панели UI —
         // он сужается справа на ширину активной панели. Справа в UI-webview
         // видна только сама панель, остальное закрыто вкладкой: фон главного
