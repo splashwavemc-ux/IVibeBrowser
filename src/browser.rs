@@ -1629,6 +1629,7 @@ impl Browser {
             .set_visible(!self.is_video_fullscreen && !self.manual_fs && !ui_covered);
         let _ = self.ui.set_bounds(bounds(&self.window, 0, 0.));
         if ui_covered != self.ui_low {
+            use wry::WebViewExtWindows;
             self.ui_low = ui_covered;
             let _ = self.ui.set_memory_usage_level(if ui_covered {
                 wry::MemoryUsageLevel::Low
