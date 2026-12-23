@@ -1254,3 +1254,30 @@ footer button,
   image-rendering: auto;
   flex-shrink: 0;
 }
+
+/* Главное меню (стартовая страница, боковое меню, внутренние разделы):
+   текст интерфейса не выделяется мышью/кликами, картинки плиток не
+   утаскиваются drag'ом. Выделение разрешено только в полях ввода —
+   поисковый запрос, адресная строка, редакторы CSS/JS в настройках. */
+main,
+.overlay.internal article,
+article.side-menu {
+  user-select: none;
+  -webkit-user-select: none;
+}
+main *,
+.overlay.internal article *,
+article.side-menu * {
+  user-select: none;
+  -webkit-user-select: none;
+}
+main img,
+.overlay.internal img,
+article.side-menu img {
+  -webkit-user-drag: none;
+}
+.app input,
+.app textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}

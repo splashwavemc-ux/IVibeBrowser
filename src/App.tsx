@@ -378,16 +378,18 @@ function TileFav({ name, link }: { name: string; link: string }) {
       }
     })()
   );
-  // Цепочка источников иконки: сервис DuckDuckGo -> сервис Google ->
-  // напрямую https://<домен>/favicon.ico. Ошибка загрузки (onerror,
-  // в т.ч. заблокированный CSP источник) продвигает к следующему;
-  // если не сработал ни один — прежняя первая буква / бренд.
+  // Цепочка источников иконки (от большого к малому): Google S2
+  // sz=256 -> прямой apple-touch-icon (обычно 180px) -> DuckDuckGo ip3
+  // -> напрямую favicon.ico. Ошибка загрузки (onerror) ИЛИ загрузилась
+  // слишком мелкая картинка (naturalWidth < 128, onLoad ниже)
+  // продвигает к следующему источнику; если не сработал ни один —
+  // прежняя первая буква / бренд.
   const srcs = host
     ? [
-        `https://icons.duckduckgo.com/ip3/${host}.ico`,
         `https://www.google.com/s2/favicons?domain=${host}&sz=256`,
         `https://${host}/apple-touch-icon.png`,
         `https://${host}/apple-touch-icon-precomposed.png`,
+        `https://icons.duckduckgo.com/ip3/${host}.ico`,
         `https://${host}/favicon.ico`,
       ]
     : [];
@@ -409,7 +411,12 @@ function TileFav({ name, link }: { name: string; link: string }) {
         key={stage}
         src={srcs[stage]}
         alt=""
+        draggable={false}
         onError={() => setStage(stage + 1)}
+        onLoad={(e) => {
+          if (e.currentTarget.naturalWidth < 128 && stage + 1 < srcs.length)
+            setStage(stage + 1);
+        }}
       />
     </b>
   );
@@ -437,6 +444,7 @@ function TabFav({ fav, url }: { fav?: string; url: string }) {
       className="tab-favicon"
       src={srcs[stage]}
       alt=""
+      draggable={false}
       onError={() => setStage(stage + 1)}
     />
   );
@@ -1832,7 +1840,7 @@ export default function App() {
                     onClick={() => !layoutOn && go(link)}
                   >
                     {icon ? (
-                      <img className="tile-img" src={icon} alt="" />
+                      <img className="tile-img" src={icon} alt="" draggable={false} />
                     ) : (
                       <TileFav name={name} link={link} />
                     )}
