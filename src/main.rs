@@ -4,6 +4,11 @@ mod browser;
 mod db;
 mod download;
 mod ui;
+/// mimalloc вместо системного аллокатора Windows: заметно меньше
+/// фрагментация кучи и RSS в долгих сессиях (многопоточные tokio +
+/// WebView2-обёртки), без изменения поведения и скорости.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use anyhow::Result;
 use browser::Browser;
 use serde_json::Value;

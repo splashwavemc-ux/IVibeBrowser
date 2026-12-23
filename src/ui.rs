@@ -23,6 +23,33 @@ pub fn media_dir(profile: &str) -> PathBuf {
 /// Миграция легаси-состояния: картинки/звук, сохранённые раньше как
 /// data URL, записываются на диск в media_dir, а в состоянии остаются
 /// только короткие ссылки http://splashwave-media.localhost/<файл>.
+/// Downscale картинки при переносе на диск: обои не декодируются в
+/// GPU-текстуру во весь исходный размер (4K/8K = 33-133 МБ в ОЗУ),
+/// а логотип/аватар/стикер не держат мегапиксели ради миниатюры.
+/// Кап по длинной стороне: bgimg 2560 (покрывает 1080p/1440p без
+/// потери качества на экране), остальное 1024. None = оставить как есть.
+fn shrink_image(bytes: &[u8], key: &str, ext: &str) -> Option<Vec<u8>> {
+    let cap: u32 = match key {
+        "bgimg" => 2560,
+        "logo" | "avatar" | "png" => 1024,
+        _ => return None,
+    };
+    let format = match ext {
+        "jpg" => image::ImageFormat::Jpeg,
+        "webp" => image::ImageFormat::WebP,
+        "png" => image::ImageFormat::Png,
+        _ => return None,
+    };
+    let img = image::load_from_memory(bytes).ok()?;
+    if img.width().max(img.height()) <= cap {
+        return None;
+    }
+    let img = img.resize(cap, cap, image::imageops::FilterType::Lanczos3);
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), format).ok()?;
+    Some(out)
+}
+
 pub fn migrate_data_urls(profile: &str, state: &mut Value) {
     let Some(obj) = state.as_object_mut() else {
         return;
@@ -63,6 +90,7 @@ pub fn migrate_data_urls(profile: &str, state: &mut Value) {
         let Ok(bytes) = STANDARD.decode(payload) else {
             continue;
         };
+        let bytes = shrink_image(&bytes, key, ext).unwrap_or(bytes);
         let dir = media_dir(profile);
         if std::fs::create_dir_all(&dir).is_ok() {
             let file = format!("{key}.{ext}");
@@ -85,7 +113,7 @@ pub fn migrate_data_urls(profile: &str, state: &mut Value) {
 /// (Telegram Web и др.) видят SplashWaveMC, а не Microsoft Edge,
 /// и не блокируют вход из-за «устаревшего»/чужого браузера.
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 SplashWaveMC/1.0";
-pub const SLIM_WEBVIEW_ARGS: &str = "--process-per-site --renderer-process-limit=2 --disk-cache-size=52428800 --media-cache-size=33554432 --disable-background-networking --disable-component-update --disable-default-apps --disable-sync --disable-translate --disable-component-extensions-with-background-pages --disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication --js-flags=\"--max-old-space-size=128 --optimize-for-size\" --max-unused-resource-memory-usage-percentage=5 --disable-dev-shm-usage --no-pings --disable-breakpad --disable-crash-reporter --disable-domain-reliability";
+pub const SLIM_WEBVIEW_ARGS: &str = "--process-per-site --renderer-process-limit=2 --disk-cache-size=52428800 --media-cache-size=33554432 --disable-background-networking --disable-component-update --disable-default-apps --disable-sync --disable-translate --disable-component-extensions-with-background-pages --disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication --js-flags=\"--max-old-space-size=128 --optimize-for-size\" --max-unused-resource-memory-usage-percentage=5 --aggressive-cache-discard --disable-dev-shm-usage --no-pings --disable-breakpad --disable-crash-reporter --disable-domain-reliability";
 pub fn create(
     win: &Window,
     proxy: Proxy,
