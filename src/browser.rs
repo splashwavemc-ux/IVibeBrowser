@@ -900,6 +900,9 @@ pub struct Browser {
     /// ждёт подтверждения фронта ("external_done") — до тех пор
     /// повторяется на каждом view, чтобы не потеряться при старте.
     pending_open_url: Option<String>,
+    /// Главный webview сейчас в MemoryUsageLevel::Low (полностью
+    /// перекрыт активной страницей) — чтобы не дёргать COM на каждый layout.
+    ui_low: bool,
 }
 // Стандартная иконка окна — строго фото пользователя assets/my_logo.png
 // (никаких сгенерированных картинок: файл читается как есть).
@@ -1385,6 +1388,7 @@ impl Browser {
             cookies_mode,
             download_dir,
             pending_open_url: open_url,
+            ui_low: false,
         };
         b.update_layout();
         Ok(b)
@@ -1612,6 +1616,22 @@ impl Browser {
         // скрытый UI держатся при любом ресайзе.
         let _ = self.ui.set_visible(!self.is_video_fullscreen && !self.manual_fs);
         let _ = self.ui.set_bounds(bounds(&self.window, 0, 0.));
+        // UI полностью перекрыт живой страницей (WebTab): переводим
+        // главный webview в Low — Chromium сбрасывает его кэши и
+        // ресурсы, пока пользователь смотрит сайт (напр. Telegram).
+        // На стартовой и внутренних экранах — обратно Normal.
+        let ui_covered = !self.is_video_fullscreen
+            && !self.manual_fs
+            && self.view_mode == ViewMode::WebTab
+            && self.pages.contains_key(&self.current);
+        if ui_covered != self.ui_low {
+            self.ui_low = ui_covered;
+            let _ = self.ui.set_memory_usage_level(if ui_covered {
+                wry::MemoryUsageLevel::Low
+            } else {
+                wry::MemoryUsageLevel::Normal
+            });
+        }
         // Split Layout: tab_webview не скрывается и не перекрывает панели UI —
         // он сужается справа на ширину активной панели. Справа в UI-webview
         // видна только сама панель, остальное закрыто вкладкой: фон главного
